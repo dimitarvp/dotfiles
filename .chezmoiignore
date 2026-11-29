@@ -43,6 +43,8 @@ adguard
 scripts/vikunja_dump
 .config/research-browser
 scripts/research_browser
+.config/office-convert
+scripts/office_convert
 {{ end }}
 
 {{ if eq .chezmoi.os "darwin" }}
@@ -53,6 +55,7 @@ scripts/research_browser
 .config/systemd/user/claude-usage-refresh.service
 .config/systemd/user/claude-usage-refresh.timer
 scripts/rfetch
+scripts/roffice
 scripts/research_browser_screen
 scripts/research_browser_paste
 {{ else }}

@@ -1,0 +1,135 @@
+#!/bin/bash
+# office_convert build | status | convert [FORMAT] | files [--to FORMAT] [--out DIR] FILE... — LibreOffice on
+# the server. Every call runs a fresh container of the image office-convert:local, built from
+# ~/.config/office-convert by `build`: no network, not root, a read-only root file system with the work folder
+# on a tmpfs, limits on memory, processors and processes, and a time limit. A fresh container is a fresh
+# LibreOffice profile, so calls can run side by side.
+# `convert` reads a tar of input files on stdin and writes a tar of the results to stdout. FORMAT is LibreOffice's
+# --convert-to value (pdf, docx, xlsx, odt, "txt:Text (encoded):UTF8", ...), default pdf; each result is named
+# after its input with the format's extension. `files` converts files on the server and puts the results into DIR
+# (default: the current folder). `status` shows the image, LibreOffice's version and the cage from inside.
+# Exit codes: 0 done, 1 bad usage or a tar member that points outside the folder, 3 the image is missing or the
+# container engine does not answer, 6 a conversion failed or ran out of time (stderr names the file).
+# OFFICE_CONVERT_IMAGE and OFFICE_CONVERT_TIMEOUT (seconds, default 120) override the image and the time limit.
+# Base tools only.
+set -euo pipefail
+# the container program; every container command goes through it, and its run, build and image inspect options
+# are ones that Podman has as well
+engine=docker
+build_dir="$HOME/.config/office-convert"
+image=${OFFICE_CONVERT_IMAGE:-office-convert:local}
+limit=${OFFICE_CONVERT_TIMEOUT:-120}
+usage() {
+	echo "usage: office_convert build | status | convert [FORMAT] < in.tar > out.tar | files [--to FORMAT] [--out DIR] FILE..." >&2
+	exit 1
+}
+case "$limit" in '' | *[!0-9]* | 0) usage ;; esac
+need_image() {
+	if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
+		echo "office_convert: the image $image is missing or $engine does not answer (office_convert build makes it)" >&2
+		exit 3
+	fi
+}
+# cage ARGS...: one fresh container of the image with ARGS for its entry point; stdin and stdout pass through.
+# LibreOffice inside gets the time limit; the outer one stops a call that hangs anywhere else, a stalled input
+# stream included.
+cage() {
+	local name="office-convert-$$-$RANDOM" rc=0
+	timeout -k 10 "$((limit + 30))" "$engine" run --rm -i --name "$name" --label office-convert=1 \
+		--network none --read-only --user 10001:10001 \
+		--tmpfs /work:rw,nosuid,nodev,noexec,size=512m,uid=10001,gid=10001,mode=0700 \
+		--tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,uid=10001,gid=10001,mode=0700 \
+		--memory 1g --memory-swap 1g --cpus 1 --cpu-shares 256 --pids-limit 256 \
+		--cap-drop ALL --security-opt no-new-privileges --init --log-driver none \
+		"$image" "$@" || rc=$?
+	case $rc in
+	0 | 1 | 6) ;;
+	124 | 137)
+		"$engine" rm -f "$name" >/dev/null 2>&1 || true
+		echo "office_convert: the call ran past $((limit + 30)) s and was stopped" >&2
+		rc=6
+		;;
+	125)
+		echo "office_convert: $engine could not start the container" >&2
+		rc=3
+		;;
+	*)
+		echo "office_convert: the container ended with code $rc" >&2
+		rc=6
+		;;
+	esac
+	return "$rc"
+}
+case "${1:-}" in
+build)
+	[ $# -eq 1 ] || usage
+	nice -n 19 "$engine" build -t "$image" "$build_dir"
+	;;
+status)
+	[ $# -eq 1 ] || usage
+	need_image
+	"$engine" image inspect -f "image: $image {{.Id}} created {{.Created}} size {{.Size}} bytes" "$image"
+	cage status
+	;;
+convert)
+	[ $# -le 2 ] || usage
+	need_image
+	cage convert "${2:-pdf}" "$limit"
+	;;
+files)
+	shift
+	format=pdf
+	out=.
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--to)
+			[ $# -ge 2 ] || usage
+			format=$2
+			shift 2
+			;;
+		--out)
+			[ $# -ge 2 ] || usage
+			out=$2
+			shift 2
+			;;
+		--)
+			shift
+			break
+			;;
+		-*) usage ;;
+		*) break ;;
+		esac
+	done
+	[ $# -gt 0 ] || usage
+	# one tar member per file, at the top of the tar: -C to the file's folder, then ./NAME
+	members=()
+	for f in "$@"; do
+		if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+			echo "office_convert: $f: not a readable file" >&2
+			exit 1
+		fi
+		members+=(-C "$(cd "$(dirname "$f")" && pwd)" "./${f##*/}")
+	done
+	need_image
+	mkdir -p "$out"
+	# the results land in a file in DIR and are unpacked only after the call succeeded, so a failed call
+	# leaves DIR as it was
+	tmp=$(mktemp "$out/.office_convert-XXXXXX")
+	trap 'rm -f "$tmp"' EXIT
+	set +e
+	tar -cf - "${members[@]}" | cage convert "$format" "$limit" >"$tmp"
+	codes=("${PIPESTATUS[@]}")
+	set -e
+	# the container's answer first: when it fails, the tar feeding it fails too, on the pipe closed under it
+	if [ "${codes[1]}" -ne 0 ]; then exit "${codes[1]}"; fi
+	if [ "${codes[0]}" -ne 0 ]; then
+		echo "office_convert: the input files could not be read" >&2
+		exit 1
+	fi
+	if ! tar -xf "$tmp" -C "$out"; then
+		echo "office_convert: the results could not be written to $out" >&2
+		exit 1
+	fi
+	;;
+*) usage ;;
+esac
