@@ -206,6 +206,12 @@
       "channel": "latest"
     },
     {
+      "name": "pdfcpu",
+      "import_path": "github.com/pdfcpu/pdfcpu/cmd/pdfcpu",
+      "version": "v0.16.4",
+      "channel": "latest"
+    },
+    {
       "name": "rush",
       "import_path": "github.com/shenwei356/rush",
       "version": "v0.8.0",
