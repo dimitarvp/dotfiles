@@ -1,15 +1,18 @@
 #!/bin/bash
-# office_convert build | status | convert [FORMAT] | files [--to FORMAT] [--out DIR] FILE... — LibreOffice on
-# the server. Every call runs a fresh container of the image office-convert:local, built from
+# office_convert build | status | convert [FORMAT [INFILTER]] | files [--to FORMAT] [--in FILTER] [--out DIR]
+# FILE... — LibreOffice on the server. Every call runs a fresh container of the image office-convert:local, built from
 # ~/.config/office-convert by `build`: no network, not root, a read-only root file system with the work folder
 # on a tmpfs, limits on memory, processors and processes, and a time limit. A fresh container is a fresh
 # LibreOffice profile, so calls can run side by side.
 # `convert` reads a tar of input files on stdin and writes a tar of the results to stdout. FORMAT is LibreOffice's
 # --convert-to value (pdf, docx, xlsx, odt, "txt:Text (encoded):UTF8", ...), default pdf; each result is named
-# after its input with the format's extension. `files` converts files on the server and puts the results into DIR
-# (default: the current folder). `status` shows the image, LibreOffice's version and the cage from inside.
-# Exit codes: 0 done, 1 bad usage or a tar member that points outside the folder, 3 the image is missing or the
-# container engine does not answer, 6 a conversion failed or ran out of time (stderr names the file).
+# after its input with the format's extension. INFILTER (--in FILTER) is the filter LibreOffice opens the inputs
+# with ("HTML (StarWriter)" reads HTML as a text document); without it LibreOffice picks one itself. `files`
+# converts files on the server and puts the results into DIR (default: the current folder). `status` shows the
+# image, LibreOffice's version and the cage from inside.
+# Exit codes: 0 done, 1 bad usage, a tar member that points outside the folder or an input filter LibreOffice does
+# not have, 3 the image is missing or the container engine does not answer, 6 a conversion failed or ran out of
+# time (stderr names the file).
 # OFFICE_CONVERT_IMAGE and OFFICE_CONVERT_TIMEOUT (seconds, default 120) override the image and the time limit.
 # Base tools only.
 set -euo pipefail
@@ -20,7 +23,7 @@ build_dir="$HOME/.config/office-convert"
 image=${OFFICE_CONVERT_IMAGE:-office-convert:local}
 limit=${OFFICE_CONVERT_TIMEOUT:-120}
 usage() {
-	echo "usage: office_convert build | status | convert [FORMAT] < in.tar > out.tar | files [--to FORMAT] [--out DIR] FILE..." >&2
+	echo "usage: office_convert build | status | convert [FORMAT [INFILTER]] < in.tar > out.tar | files [--to FORMAT] [--in FILTER] [--out DIR] FILE..." >&2
 	exit 1
 }
 case "$limit" in '' | *[!0-9]* | 0) usage ;; esac
@@ -72,19 +75,25 @@ status)
 	cage status
 	;;
 convert)
-	[ $# -le 2 ] || usage
+	[ $# -le 3 ] || usage
 	need_image
-	cage convert "${2:-pdf}" "$limit"
+	cage convert "${2:-pdf}" "$limit" ${3:+"$3"}
 	;;
 files)
 	shift
 	format=pdf
+	infilter=
 	out=.
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--to)
 			[ $# -ge 2 ] || usage
 			format=$2
+			shift 2
+			;;
+		--in)
+			[ $# -ge 2 ] || usage
+			infilter=$2
 			shift 2
 			;;
 		--out)
@@ -117,7 +126,7 @@ files)
 	tmp=$(mktemp "$out/.office_convert-XXXXXX")
 	trap 'rm -f "$tmp"' EXIT
 	set +e
-	tar -cf - "${members[@]}" | cage convert "$format" "$limit" >"$tmp"
+	tar -cf - "${members[@]}" | cage convert "$format" "$limit" ${infilter:+"$infilter"} >"$tmp"
 	codes=("${PIPESTATUS[@]}")
 	set -e
 	# the container's answer first: when it fails, the tar feeding it fails too, on the pipe closed under it

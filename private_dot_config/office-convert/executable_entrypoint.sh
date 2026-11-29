@@ -1,15 +1,17 @@
 #!/bin/sh
 # The entry point of the office-convert container. office_convert on the server starts one fresh container per
-# call. `convert FORMAT SECONDS` reads a tar of input files on stdin, converts each file with LibreOffice
-# (--convert-to FORMAT) and writes a tar of the results to stdout; messages go to stderr. LibreOffice gets
-# SECONDS to finish. Exit codes: 0 done, 1 bad usage or a tar member that points outside the folder, 6 a
-# conversion failed or ran out of time (stderr names the file).
+# call. `convert FORMAT SECONDS [INFILTER]` reads a tar of input files on stdin, converts each file with
+# LibreOffice (--convert-to FORMAT) and writes a tar of the results to stdout; messages go to stderr. LibreOffice
+# gets SECONDS to finish. INFILTER is the filter LibreOffice opens the inputs with ("HTML (StarWriter)" reads HTML
+# as a text document); without it LibreOffice picks one itself. Exit codes: 0 done, 1 bad usage, a tar member
+# that points outside the folder or an input filter LibreOffice does not have, 6 a conversion failed or ran out
+# of time (stderr names the file).
 # `status` prints LibreOffice's version and the cage as the container sees it.
 set -eu
 in=/work/in
 out=/work/out
 usage() {
-	echo "usage: entrypoint.sh convert FORMAT SECONDS < in.tar > out.tar | status" >&2
+	echo "usage: entrypoint.sh convert FORMAT SECONDS [INFILTER] < in.tar > out.tar | status" >&2
 	exit 1
 }
 case "${1:-}" in
@@ -23,12 +25,18 @@ status)
 	echo "work folder: $(grep ' /work ' /proc/mounts)"
 	exit 0
 	;;
-convert) [ $# -eq 3 ] || usage ;;
+convert) [ $# -eq 3 ] || [ $# -eq 4 ] || usage ;;
 *) usage ;;
 esac
 format=$2
 limit=$3
+infilter=${4:-}
 ext=${format%%:*}
+# LibreOffice ignores an input filter it does not have, without a word, and picks its own
+if [ -n "$infilter" ] && ! grep -qF "oor:name=\"$infilter\"" /opt/libreoffice*/share/registry/*.xcd; then
+	echo "office_convert: LibreOffice has no input filter named: $infilter" >&2
+	exit 1
+fi
 mkdir "$in" "$out"
 cat >/work/in.tar
 # the names as stored (-P): without it GNU tar strips a leading / or ../ by itself and carries on
@@ -65,7 +73,7 @@ if [ $# -eq 0 ]; then
 fi
 rc=0
 timeout -k 5 "$limit" soffice -env:UserInstallation=file:///work/profile --headless --norestore \
-	--convert-to "$format" --outdir "$out" "$@" >/work/soffice.log 2>&1 || rc=$?
+	${infilter:+"--infilter=$infilter"} --convert-to "$format" --outdir "$out" "$@" >/work/soffice.log 2>&1 || rc=$?
 if [ "$rc" -eq 124 ]; then
 	for f; do echo "office_convert: ${f##*/}: stopped after the time limit of $limit s" >&2; done
 	exit 6
