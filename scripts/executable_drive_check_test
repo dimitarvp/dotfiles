@@ -1,0 +1,1021 @@
+#!/usr/bin/env bash
+# drive_check_test [DIR]: acceptance test for drive_check, in three parts.
+#
+# 1. The judgment. Each case is a record built here (smartctl's JSON, or a drive_check evidence record of a whole
+#    run with its read sample and its self-test) that drive_check judges with --from-json; the test checks the
+#    verdict (its exit status and the "verdict:" line) and the lines that decide it. Every REJECT rule has a
+#    record, and so has every LOOK CLOSER rule. Four records (SM883 A and B, S3710 Intel and HP) have the shape
+#    of used SATA SSDs as smartctl -x printed them (attribute names, model families); their counters and firmware
+#    names are invented, and so is every serial, WWN and counter in this file.
+# 2. The bash half. drive_check is sourced, so it only defines its functions; its smartctl calls, its argument
+#    handling, its read parser, its self-test wait, its sudo handling and the putting together of its evidence
+#    record then run on stand-in commands and files. No device is touched.
+# 3. Static. drive_check sends no command to a drive other than smartctl -x, -c, -l selftest and -t short (on one
+#    audited line) and dd reads into /dev/null (every dd), and --type takes only read-only device types.
+# DIR (optional): also judge every *.json in DIR (real records, kept outside the repository): each must get a
+# verdict and show the model, the serial and the firmware its record holds.
+# DRIVE_CHECK=PATH tests another copy; DRIVE_CHECK_TEST_KEEP=1 keeps the scratch folder.
+set -uo pipefail
+export LC_ALL=C
+
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+if [ -n "${DRIVE_CHECK:-}" ]; then
+	DC=$DRIVE_CHECK
+elif [ -x "$HERE/drive_check" ]; then
+	DC=$HERE/drive_check
+else
+	DC=$HERE/executable_drive_check
+fi
+command -v jq >/dev/null 2>&1 || {
+	echo "jq is required" >&2
+	exit 2
+}
+REAL_DIR=${1:-}
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/drive_check_test.XXXXXX")
+
+PASS=0
+FAIL=0
+pass() {
+	PASS=$((PASS + 1))
+	printf 'PASS %s\n' "$1"
+}
+fail() {
+	FAIL=$((FAIL + 1))
+	printf 'FAIL %s\n' "$1"
+}
+check() { # $1 label, $2... a command whose status is the verdict
+	if "${@:2}" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi
+}
+has() { grep -qE -- "$2" "$1"; }
+lacks() { ! grep -qE -- "$2" "$1"; }
+jqtrue() { jq -e "$2" "$1"; } # jqtrue FILE EXPR: EXPR is true of FILE
+
+# ---------------------------------------------------------------- records
+read -r -d '' FIX <<'JQ'
+def flags($s): ($s | split("")) as $c
+  | {value: ([range(0; 6) | select($c[.] != "-") | pow(2; .)] | add // 0), string: "\($s) ",
+     prefailure: ($c[0] == "P"), updated_online: ($c[1] == "O"), performance: ($c[2] == "S"),
+     error_rate: ($c[3] == "R"), event_count: ($c[4] == "C"), auto_keep: ($c[5] == "K")};
+def a($id; $name; $f; $v; $w; $t; $raw; $str):
+  {id: $id, name: $name, value: $v, worst: $w, thresh: $t, when_failed: "", flags: flags($f), raw: {value: $raw, string: $str}};
+def a($id; $name; $f; $v; $w; $t; $raw): a($id; $name; $f; $v; $w; $t; $raw; ($raw | tostring));
+def ds($off; $name; $size; $val; $norm):
+  {offset: $off, name: $name, size: $size, value: $val,
+   flags: {value: (if $norm then 224 else 192 end), string: (if $norm then "VN-- " else "V--- " end), valid: true,
+           normalized: $norm, supports_dsn: false, monitored_condition_met: false}};
+def page($n; $name; $t): {number: $n, name: $name, revision: 1, table: $t};
+def ctl($exit): {version: [7, 5], svn_revision: "5714", platform_info: "x86_64-linux", build_info: "(test record)",
+  argv: ["smartctl", "--json=c", "-x", "/dev/sdX"], exit_status: $exit};
+def attrcheck: [{string: "Warning: This result is based on an Attribute check.", severity: "warning"}];
+# a made-up moment
+def when: {time_t: 1704110400, asctime: "Mon Jan  1 12:00:00 2024 UTC"};
+def ata($model; $serial; $fw; $bytes; $lbs; $pbs; $rpm; $sata; $short; $ext):
+  {json_format_version: [1, 0], smartctl: ctl(0), local_time: when,
+   device: {name: "/dev/sdX", info_name: "/dev/sdX [SAT]", type: "sat", protocol: "ATA"},
+   model_name: $model, serial_number: $serial, firmware_version: $fw,
+   user_capacity: {blocks: ($bytes / $lbs), bytes: $bytes}, logical_block_size: $lbs, physical_block_size: $pbs,
+   rotation_rate: $rpm, form_factor: {ata_value: 3, name: "2.5 inches"}, in_smartctl_database: true,
+   sata_version: {string: $sata, value: 255},
+   interface_speed: {max: {sata_value: 14, string: "6.0 Gb/s", units_per_second: 60, bits_per_unit: 100000000},
+                     current: {sata_value: 3, string: "6.0 Gb/s", units_per_second: 60, bits_per_unit: 100000000}},
+   smart_support: {available: true, enabled: true}, smart_status: {passed: true},
+   ata_smart_data: {self_test: {status: {value: 0, string: "completed without error", passed: true},
+                                polling_minutes: {short: $short, extended: $ext}},
+                    capabilities: {self_tests_supported: true}},
+   ata_smart_error_log: {extended: {revision: 1, sectors: 1, count: 0}},
+   ata_smart_self_test_log: {extended: {revision: 1, sectors: 1, count: 0}}};
+# a used Samsung SM883 480 GB in the shape smartctl -x printed it through a USB adapter (counters invented)
+def sm883_a:
+  ata("SAMSUNG MZ7KH480HAHQ-00005"; "TESTSM883A0001"; "HXM9901Q"; 480103981056; 512; 4096; 0; "SATA 3.2"; 2; 35)
+  + {model_family: "Samsung based SSDs", wwn: {naa: 5, oui: 9528, id: 4886718345}, smartctl: (ctl(4) + {messages: attrcheck}),
+     power_on_time: {hours: 26843}, power_cycle_count: 57,
+     spare_available: {current_percent: 100, threshold_percent: 10}, endurance_used: {current_percent: 0},
+     temperature: {current: 32, power_cycle_min: 26, power_cycle_max: 32, lifetime_min: 18, lifetime_max: 40, op_limit_min: 0, op_limit_max: 70},
+     ata_smart_attributes: {revision: 1, table: [
+       a(5; "Reallocated_Sector_Ct"; "PO--CK"; 100; 100; 10; 0), a(9; "Power_On_Hours"; "-O--CK"; 93; 93; 0; 26843),
+       a(12; "Power_Cycle_Count"; "-O--CK"; 99; 99; 0; 57), a(177; "Wear_Leveling_Count"; "PO--C-"; 99; 99; 5; 5),
+       a(179; "Used_Rsvd_Blk_Cnt_Tot"; "PO--C-"; 100; 100; 10; 0), a(180; "Unused_Rsvd_Blk_Cnt_Tot"; "PO--C-"; 100; 100; 10; 2121),
+       a(181; "Program_Fail_Cnt_Total"; "-O--CK"; 100; 100; 10; 0), a(182; "Erase_Fail_Count_Total"; "-O--CK"; 100; 100; 10; 0),
+       a(183; "Runtime_Bad_Block"; "PO--C-"; 100; 100; 10; 0), a(184; "End-to-End_Error"; "PO--CK"; 100; 100; 97; 0),
+       a(187; "Uncorrectable_Error_Cnt"; "-O--CK"; 100; 100; 0; 0), a(190; "Airflow_Temperature_Cel"; "-O--CK"; 68; 60; 0; 32),
+       a(194; "Temperature_Celsius"; "-O---K"; 68; 60; 0; 171799871520; "32 (Min/Max 18/40)"),
+       a(195; "ECC_Error_Rate"; "-O-RC-"; 200; 200; 0; 0), a(197; "Current_Pending_Sector"; "-O--CK"; 100; 100; 0; 0),
+       a(199; "CRC_Error_Count"; "-OSRCK"; 100; 100; 0; 0), a(202; "Exception_Mode_Status"; "PO--CK"; 100; 100; 10; 0),
+       a(235; "POR_Recovery_Count"; "-O--C-"; 99; 99; 0; 33), a(241; "Total_LBAs_Written"; "-O--CK"; 99; 99; 0; 1287345216),
+       a(242; "Total_LBAs_Read"; "-O--CK"; 99; 99; 0; 1164029583), a(243; "SATA_Downshift_Ct"; "-O--CK"; 100; 100; 0; 0),
+       a(244; "Thermal_Throttle_St"; "-O--CK"; 100; 100; 0; 0), a(245; "Timed_Workld_Media_Wear"; "-O--CK"; 100; 100; 0; 65535),
+       a(246; "Timed_Workld_RdWr_Ratio"; "-O--CK"; 100; 100; 0; 65535), a(247; "Timed_Workld_Timer"; "-O--CK"; 100; 100; 0; 65535),
+       a(251; "NAND_Writes"; "-O--CK"; 100; 100; 0; 1295108736)]},
+     ata_device_statistics: {pages: [
+       page(1; "General Statistics"; [ds(8; "Lifetime Power-On Resets"; 4; 57; false), ds(16; "Power-on Hours"; 4; 26843; false),
+         ds(24; "Logical Sectors Written"; 6; 1287345216; false), ds(32; "Number of Write Commands"; 6; 41736529; false),
+         ds(40; "Logical Sectors Read"; 6; 1164029583; false), ds(48; "Number of Read Commands"; 6; 8846317; false),
+         ds(56; "Date and Time TimeStamp"; 6; 1158000; false)]),
+       page(4; "General Errors Statistics"; [ds(8; "Number of Reported Uncorrectable Errors"; 4; 0; false),
+         ds(16; "Resets Between Cmd Acceptance and Completion"; 4; 0; false)]),
+       page(5; "Temperature Statistics"; [ds(8; "Current Temperature"; 1; 32; false), ds(32; "Highest Temperature"; 1; 40; false),
+         ds(40; "Lowest Temperature"; 1; 18; false), ds(88; "Specified Maximum Operating Temperature"; 1; 70; false)]),
+       page(6; "Transport Statistics"; [ds(8; "Number of Hardware Resets"; 4; 415; false), ds(16; "Number of ASR Events"; 4; 0; false),
+         ds(24; "Number of Interface CRC Errors"; 4; 0; false)]),
+       page(7; "Solid State Device Statistics"; [ds(8; "Percentage Used Endurance Indicator"; 1; 0; true)])]}};
+# a second used Samsung SM883 480 GB in the same shape (counters invented)
+def sm883_b:
+  ata("SAMSUNG MZ7KH480HAHQ-00005"; "TESTSM883B0002"; "HXM9901Q"; 480103981056; 512; 4096; 0; "SATA 3.2"; 2; 35)
+  + {model_family: "Samsung based SSDs", wwn: {naa: 5, oui: 9528, id: 4886718346}, smartctl: (ctl(4) + {messages: attrcheck}),
+     power_on_time: {hours: 37512}, power_cycle_count: 31,
+     spare_available: {current_percent: 100, threshold_percent: 10}, endurance_used: {current_percent: 0},
+     temperature: {current: 28, lifetime_min: 22, lifetime_max: 41, op_limit_min: 0, op_limit_max: 70},
+     ata_smart_attributes: {revision: 1, table: [
+       a(5; "Reallocated_Sector_Ct"; "PO--CK"; 100; 100; 10; 0), a(9; "Power_On_Hours"; "-O--CK"; 92; 92; 0; 37512),
+       a(12; "Power_Cycle_Count"; "-O--CK"; 99; 99; 0; 31), a(177; "Wear_Leveling_Count"; "PO--C-"; 99; 99; 5; 5),
+       a(179; "Used_Rsvd_Blk_Cnt_Tot"; "PO--C-"; 100; 100; 10; 0), a(180; "Unused_Rsvd_Blk_Cnt_Tot"; "PO--C-"; 100; 100; 10; 2109),
+       a(181; "Program_Fail_Cnt_Total"; "-O--CK"; 100; 100; 10; 0), a(182; "Erase_Fail_Count_Total"; "-O--CK"; 100; 100; 10; 0),
+       a(183; "Runtime_Bad_Block"; "PO--C-"; 100; 100; 10; 0), a(184; "End-to-End_Error"; "PO--CK"; 100; 100; 97; 0),
+       a(187; "Uncorrectable_Error_Cnt"; "-O--CK"; 100; 100; 0; 0), a(190; "Airflow_Temperature_Cel"; "-O--CK"; 72; 59; 0; 28),
+       a(194; "Temperature_Celsius"; "-O---K"; 72; 59; 0; 176094707740; "28 (Min/Max 22/41)"),
+       a(195; "ECC_Error_Rate"; "-O-RC-"; 200; 200; 0; 0), a(197; "Current_Pending_Sector"; "-O--CK"; 100; 100; 0; 0),
+       a(199; "CRC_Error_Count"; "-OSRCK"; 100; 100; 0; 0), a(202; "Exception_Mode_Status"; "PO--CK"; 100; 100; 10; 0),
+       a(235; "POR_Recovery_Count"; "-O--C-"; 99; 99; 0; 24), a(241; "Total_LBAs_Written"; "-O--CK"; 99; 99; 0; 4318825907),
+       a(242; "Total_LBAs_Read"; "-O--CK"; 99; 99; 0; 25804417382), a(243; "SATA_Downshift_Ct"; "-O--CK"; 100; 100; 0; 0),
+       a(244; "Thermal_Throttle_St"; "-O--CK"; 100; 100; 0; 0), a(245; "Timed_Workld_Media_Wear"; "-O--CK"; 100; 100; 0; 65535),
+       a(246; "Timed_Workld_RdWr_Ratio"; "-O--CK"; 100; 100; 0; 65535), a(247; "Timed_Workld_Timer"; "-O--CK"; 100; 100; 0; 65535),
+       a(251; "NAND_Writes"; "-O--CK"; 100; 100; 0; 4431072512)]},
+     ata_device_statistics: {pages: [
+       page(1; "General Statistics"; [ds(8; "Lifetime Power-On Resets"; 4; 31; false), ds(16; "Power-on Hours"; 4; 37512; false),
+         ds(24; "Logical Sectors Written"; 6; 4318825907; false), ds(32; "Number of Write Commands"; 6; 37108235; false),
+         ds(40; "Logical Sectors Read"; 6; 25804417382; false), ds(48; "Number of Read Commands"; 6; 219884172; false),
+         ds(56; "Date and Time TimeStamp"; 6; 2493000; false)]),
+       page(4; "General Errors Statistics"; [ds(8; "Number of Reported Uncorrectable Errors"; 4; 0; false),
+         ds(16; "Resets Between Cmd Acceptance and Completion"; 4; 0; false)]),
+       page(5; "Temperature Statistics"; [ds(8; "Current Temperature"; 1; 28; false), ds(32; "Highest Temperature"; 1; 41; false),
+         ds(40; "Lowest Temperature"; 1; 22; false), ds(88; "Specified Maximum Operating Temperature"; 1; 70; false)]),
+       page(6; "Transport Statistics"; [ds(8; "Number of Hardware Resets"; 4; 248; false), ds(16; "Number of ASR Events"; 4; 0; false),
+         ds(24; "Number of Interface CRC Errors"; 4; 0; false)]),
+       page(7; "Solid State Device Statistics"; [ds(8; "Percentage Used Endurance Indicator"; 1; 0; true)])]}};
+# a used Intel DC S3710 1.2 TB with Intel's firmware, in the same shape (counters invented)
+def s3710_intel:
+  ata("INTEL SSDSC2BA012T4"; "TESTS3710I0003"; "G2310150"; 1200243695616; 512; 4096; 0; "SATA 3.1"; 1; 2)
+  + {model_family: "Intel 730 and DC S35x0/3610/3700 Series SSDs", wwn: {naa: 5, oui: 5565138, id: 4886718347},
+     smartctl: (ctl(4) + {messages: attrcheck}), power_on_time: {hours: 70813}, power_cycle_count: 263,
+     spare_available: {current_percent: 100}, endurance_used: {current_percent: 3},
+     temperature: {current: 29, lifetime_min: 20, lifetime_max: 39, op_limit_min: 0, op_limit_max: 70},
+     ata_smart_attributes: {revision: 1, table: [
+       a(5; "Reallocated_Sector_Ct"; "-O--CK"; 100; 100; 0; 0), a(9; "Power_On_Hours"; "-O--CK"; 100; 100; 0; 70813),
+       a(12; "Power_Cycle_Count"; "-O--CK"; 100; 100; 0; 263), a(170; "Available_Reservd_Space"; "PO--CK"; 100; 100; 10; 0),
+       a(171; "Program_Fail_Count"; "-O--CK"; 100; 100; 0; 0), a(172; "Erase_Fail_Count"; "-O--CK"; 100; 100; 0; 0),
+       a(174; "Unsafe_Shutdown_Count"; "-O--CK"; 100; 100; 0; 251),
+       a(175; "Power_Loss_Cap_Test"; "PO--CK"; 100; 100; 10; 4320605027; "13155 (391 1)"),
+       a(183; "SATA_Downshift_Count"; "-O--CK"; 100; 100; 0; 0), a(184; "End-to-End_Error"; "PO--CK"; 100; 100; 90; 0),
+       a(187; "Reported_Uncorrect"; "-O--CK"; 100; 100; 0; 0),
+       a(190; "Temperature_Case"; "-O---K"; 71; 71; 0; 124554051613; "29 (Min/Max 26/29)"),
+       a(192; "Unsafe_Shutdown_Count"; "-O--CK"; 100; 100; 0; 251), a(194; "Temperature_Internal"; "-O---K"; 100; 100; 0; 29),
+       a(197; "Current_Pending_Sector"; "-O--C-"; 100; 100; 0; 0), a(199; "CRC_Error_Count"; "-OSRCK"; 100; 100; 0; 0),
+       a(225; "Host_Writes_32MiB"; "-O--CK"; 100; 100; 0; 11893407), a(226; "Workld_Media_Wear_Indic"; "-O--CK"; 100; 100; 0; 65535),
+       a(227; "Workld_Host_Reads_Perc"; "-O--CK"; 100; 100; 0; 65535), a(228; "Workload_Minutes"; "-O--CK"; 100; 100; 0; 65535),
+       a(232; "Available_Reservd_Space"; "PO--CK"; 100; 100; 10; 0), a(233; "Media_Wearout_Indicator"; "-O--CK"; 97; 97; 0; 0),
+       a(234; "Thermal_Throttle"; "-O--CK"; 100; 100; 0; 0; "0/0"), a(241; "Host_Writes_32MiB"; "-O--CK"; 100; 100; 0; 11893407),
+       a(242; "Host_Reads_32MiB"; "-O--CK"; 100; 100; 0; 13902281), a(243; "NAND_Writes_32MiB"; "-O--CK"; 100; 100; 0; 43716298)]},
+     ata_device_statistics: {pages: [
+       page(1; "General Statistics"; [ds(8; "Lifetime Power-On Resets"; 4; 263; false),
+         ds(24; "Logical Sectors Written"; 6; 779446362355; false), ds(32; "Number of Write Commands"; 6; 24781035527; false),
+         ds(40; "Logical Sectors Read"; 6; 911099910487; false), ds(48; "Number of Read Commands"; 6; 13792204316; false)]),
+       page(4; "General Errors Statistics"; [ds(8; "Number of Reported Uncorrectable Errors"; 4; 0; false),
+         ds(16; "Resets Between Cmd Acceptance and Completion"; 4; 1; false)]),
+       page(5; "Temperature Statistics"; [ds(8; "Current Temperature"; 1; 29; false), ds(32; "Highest Temperature"; 1; 39; false),
+         ds(40; "Lowest Temperature"; 1; 20; false), ds(88; "Specified Maximum Operating Temperature"; 1; 70; false)]),
+       page(6; "Transport Statistics"; [ds(8; "Number of Hardware Resets"; 4; 12; false), ds(16; "Number of ASR Events"; 4; 12; false),
+         ds(24; "Number of Interface CRC Errors"; 4; 0; false)]),
+       page(7; "Solid State Device Statistics"; [ds(8; "Percentage Used Endurance Indicator"; 1; 3; false)])]}};
+# a used Intel DC S3710 1.2 TB with HP's firmware, in the same shape (counters invented): not in smartctl's
+# database, so smartctl uses default names; its attribute 175 is no program fail count
+def s3710_hp:
+  ata("MK1200GEYKF"; "TESTS3710H0004"; "4IWZHPG7"; 1200243695616; 512; 4096; 0; "SATA 2.6"; 1; 87)
+  + {in_smartctl_database: false, wwn: {naa: 5, oui: 5565138, id: 4886718348}, smartctl: (ctl(4) + {messages: attrcheck}),
+     power_on_time: {hours: 36974}, power_cycle_count: 61,
+     spare_available: {current_percent: 100, threshold_percent: 1}, endurance_used: {current_percent: 0},
+     temperature: {current: 27, lifetime_min: 19, lifetime_max: 49, op_limit_min: 0, op_limit_max: 55},
+     ata_smart_attributes: {revision: 1, table: [
+       a(1; "Raw_Read_Error_Rate"; "POSR--"; 130; 130; 39; 1297), a(5; "Reallocated_Sector_Ct"; "PO--CK"; 100; 100; 1; 0),
+       a(9; "Power_On_Hours"; "-O--CK"; 100; 100; 0; 36974), a(173; "Unknown_Attribute"; "PO--CK"; 100; 100; 1; 0),
+       a(175; "Program_Fail_Count_Chip"; "PO--CK"; 100; 100; 10; 572149563782),
+       a(180; "Unused_Rsvd_Blk_Cnt_Tot"; "PO-RCK"; 130; 130; 39; 1297), a(194; "Temperature_Celsius"; "-O---K"; 100; 100; 0; 27),
+       a(196; "Reallocated_Event_Count"; "PO--CK"; 100; 100; 10; 0)]},
+     ata_device_statistics: {pages: [
+       page(1; "General Statistics"; [ds(8; "Lifetime Power-On Resets"; 4; 61; false),
+         ds(24; "Logical Sectors Written"; 6; 7615204183; false), ds(32; "Number of Write Commands"; 6; 134202937; false),
+         ds(40; "Logical Sectors Read"; 6; 47830165291; false), ds(48; "Number of Read Commands"; 6; 851377446; false),
+         ds(56; "Date and Time TimeStamp"; 6; 1001734522; false)]),
+       page(4; "General Errors Statistics"; [ds(8; "Number of Reported Uncorrectable Errors"; 4; 0; false),
+         ds(16; "Resets Between Cmd Acceptance and Completion"; 4; 0; false)]),
+       page(5; "Temperature Statistics"; [ds(8; "Current Temperature"; 1; 27; false), ds(32; "Highest Temperature"; 1; 49; false),
+         ds(40; "Lowest Temperature"; 1; 19; false), ds(88; "Specified Maximum Operating Temperature"; 1; 55; false)]),
+       page(6; "Transport Statistics"; [ds(8; "Number of Hardware Resets"; 4; 457; false), ds(16; "Number of ASR Events"; 4; 349; false),
+         ds(24; "Number of Interface CRC Errors"; 4; 0; false)]),
+       page(7; "Solid State Device Statistics"; [ds(8; "Percentage Used Endurance Indicator"; 1; 0; false)])]}};
+# constructed: a SATA SSD read directly, its own SMART status, nothing flagged
+def ssd: sm883_a | .smartctl = ctl(0);
+# constructed: a 4 TB hard disk with the attributes such disks show
+def hdd:
+  ata("WDC WD40EFRX-68N32N0"; "TESTHDD0000005"; "82.00A82"; 4000787030016; 512; 4096; 5400; "SATA 3.0"; 2; 448)
+  + {model_family: "Western Digital Red", power_on_time: {hours: 27350}, power_cycle_count: 310, temperature: {current: 33},
+     ata_smart_attributes: {revision: 16, table: [
+       a(1; "Raw_Read_Error_Rate"; "POSR-K"; 200; 200; 51; 0), a(3; "Spin_Up_Time"; "POS--K"; 176; 172; 21; 6200),
+       a(4; "Start_Stop_Count"; "-O--CK"; 100; 100; 0; 312), a(5; "Reallocated_Sector_Ct"; "PO--CK"; 200; 200; 140; 0),
+       a(7; "Seek_Error_Rate"; "-OSR-K"; 200; 200; 0; 0), a(9; "Power_On_Hours"; "-O--CK"; 63; 63; 0; 27350),
+       a(10; "Spin_Retry_Count"; "-O--CK"; 100; 100; 0; 0), a(12; "Power_Cycle_Count"; "-O--CK"; 100; 100; 0; 310),
+       a(193; "Load_Cycle_Count"; "-O--CK"; 199; 199; 0; 4321), a(194; "Temperature_Celsius"; "-O---K"; 117; 103; 0; 33),
+       a(196; "Reallocated_Event_Count"; "-O--CK"; 200; 200; 0; 0), a(197; "Current_Pending_Sector"; "-O--CK"; 200; 200; 0; 0),
+       a(198; "Offline_Uncorrectable"; "----CK"; 100; 253; 0; 0), a(199; "UDMA_CRC_Error_Count"; "-O--CK"; 200; 200; 0; 0)]}};
+# constructed in the layout smartctl 7.5 gives an NVMe drive
+def nvme:
+  {json_format_version: [1, 0], smartctl: (ctl(0) | .argv = ["smartctl", "--json=c", "-x", "/dev/nvme0n1"]), local_time: when,
+   device: {name: "/dev/nvme0n1", info_name: "/dev/nvme0n1", type: "nvme", protocol: "NVMe"},
+   model_name: "EXAMPLE NVMe SSD 2TB", serial_number: "TESTNVME000006", firmware_version: "TEST1.0",
+   nvme_total_capacity: 1920383410176, user_capacity: {blocks: 3750748848, bytes: 1920383410176}, logical_block_size: 512,
+   nvme_version: {string: "1.3", value: 66304}, smart_support: {available: true, enabled: true},
+   nvme_optional_admin_commands: {value: 23, self_test: true},
+   nvme_composite_temperature_threshold: {warning: 75, critical: 80},
+   temperature: {op_limit_max: 75, critical_limit_max: 80, current: 49},
+   smart_status: {passed: true, nvme: {value: 0}},
+   nvme_smart_health_information_log: {nsid: -1, critical_warning: 0, temperature: 49, available_spare: 100,
+     available_spare_threshold: 5, percentage_used: 0, data_units_read: 7184392, data_units_written: 4926518,
+     host_reads: 70236814, host_writes: 49312077, controller_busy_time: 203, power_cycles: 284, power_on_hours: 1386,
+     unsafe_shutdowns: 137, media_errors: 0, num_err_log_entries: 211, warning_temp_time: 0, critical_comp_time: 0},
+   spare_available: {current_percent: 100, threshold_percent: 5}, endurance_used: {current_percent: 0},
+   power_cycle_count: 284, power_on_time: {hours: 1386},
+   nvme_self_test_log: {nsid: -1, current_self_test_operation: {value: 0, string: "No self-test in progress"}}};
+def nvme_warn($bits): nvme | .nvme_smart_health_information_log.critical_warning = $bits
+  | .smart_status = {passed: false, nvme: {value: $bits}} | .smartctl.exit_status = 8;
+def nst($code; $codestr; $res; $text; $hours):
+  {self_test_code: {value: $code, string: $codestr}, self_test_result: {value: $res, string: $text}, power_on_hours: $hours};
+# constructed in the layout scsiprint.cpp gives a SAS drive
+def sas:
+  {json_format_version: [1, 0], smartctl: ctl(0), local_time: when,
+   device: {name: "/dev/sdX", info_name: "/dev/sdX", type: "scsi", protocol: "SCSI"},
+   scsi_vendor: "EXAMPLE", scsi_product: "SAS SSD 800GB", scsi_model_name: "EXAMPLE SAS SSD 800GB", scsi_revision: "C010",
+   serial_number: "TESTSAS0000007", user_capacity: {blocks: 1562824368, bytes: 800166076416}, logical_block_size: 512,
+   physical_block_size: 4096, rotation_rate: 0, scsi_transport_protocol: {name: "SAS (SPL-4)", value: 6},
+   smart_support: {available: true, enabled: true}, smart_status: {passed: true},
+   temperature: {current: 30, drive_trip: 70}, power_on_time: {hours: 30000, minutes: 12}, scsi_grown_defect_list: 0,
+   scsi_error_counter_log: {
+     read: {total_errors_corrected: 0, correction_algorithm_invocations: 0, gigabytes_processed: "123456.789", total_uncorrected_errors: 0},
+     write: {total_errors_corrected: 0, correction_algorithm_invocations: 0, gigabytes_processed: "98765.432", total_uncorrected_errors: 0},
+     verify: {total_errors_corrected: 0, correction_algorithm_invocations: 0, gigabytes_processed: "0.000", total_uncorrected_errors: 0}},
+   scsi_percentage_used_endurance_indicator: 4, endurance_used: {current_percent: 4},
+   scsi_self_test_0: {code: {value: 1, string: "Background short"}, result: {value: 0, string: "Completed"},
+                      power_on_time: {hours: 29990, aka: "accumulated_power_on_hours"}}};
+# constructed: what smartctl gives through a USB adapter that passes no SMART: the adapter's own SCSI answer
+def usb_nosmart:
+  {json_format_version: [1, 0], smartctl: ctl(4), local_time: when,
+   device: {name: "/dev/sdX", info_name: "/dev/sdX", type: "scsi", protocol: "SCSI"},
+   scsi_vendor: "JMicron", scsi_product: "Generic", scsi_model_name: "JMicron Generic", scsi_revision: "0508",
+   user_capacity: {blocks: 937703088, bytes: 480103981056}, logical_block_size: 512, smart_support: {available: false}};
+def setattr($id; f): (.ata_smart_attributes.table[] | select(.id == $id)) |= f;
+def setdev($page; $off; $v): (.ata_device_statistics.pages[] | select(.number == $page) | .table[] | select(.offset == $off) | .value) = $v;
+def ata_log($entries): .ata_smart_self_test_log.extended = {revision: 1, sectors: 1, count: ($entries | length), table: $entries,
+  error_count_total: ([$entries[] | select((.status.value / 16 | floor) >= 3)] | length), error_count_outdated: 0};
+def st($type; $code; $text; $hours):
+  {type: {value: (if $type == "Short offline" then 1 else 2 end), string: $type},
+   status: ({value: $code, string: $text} + (if ($code / 16 | floor) >= 1 and ($code / 16 | floor) <= 3 then {} else {passed: (($code / 16 | floor) == 0)} end)),
+   lifetime_hours: $hours};
+# an evidence record of a whole run: the drive behind a USB adapter, three good reads, a short self-test that passed
+def rd($w; $off; $secs): {where: $w, offset_mib: $off, mib: 256, rc: 0, ok: true, bytes: 268435456, seconds: $secs, error: null, note: null};
+def ev($s):
+  ($s.user_capacity.bytes / 1048576 | floor) as $m
+  | {drive_check: 1, mode: "device", device: "/dev/sdX",
+     host: {lsblk: {name: "sdX", path: "/dev/sdX", size: $s.user_capacity.bytes, type: "disk", tran: "usb", model: "Generic",
+                    serial: "ADAPTER0001", rm: false, hotplug: true, "log-sec": 512, "phy-sec": 512},
+            mounts: [], system: false, pcie: null,
+            usb: {vendor_id: "152d", product_id: "0578", speed_mbps: 5000, manufacturer: "JMicron", product: "USB to ATA/ATAPI Bridge", driver: "uas"}},
+     expect: {serial: "", model: ""}, smart_type: "", smart_first: $s,
+     smart: ($s | ata_log([st("Short offline"; 0; "Completed without error"; (($s.power_on_time.hours // 0) % 65536))])),
+     smart_last_failed: false,
+     reads: [rd("start"; 0; 0.62), rd("middle"; (($m / 2) | floor) - 128; 0.63), rd("end"; $m - 256; 0.64)], read_skipped: null,
+     selftest: {wanted: true, started: true, already_running: false, start_clock: "12:00:00", poh_start: ($s.power_on_time.hours // null),
+                seconds: 125.4, limit_s: 300, timeout: false},
+     timings: {smart_first: 2.1, read: 2.0, selftest: 125.4, smart_last: 2.2, total: 131.9}};
+# the same for an NVMe drive on its own PCIe link
+def ev_nvme($last): ev(nvme) | .host.lsblk.tran = "nvme" | .host.usb = null | .smart = $last;
+JQ
+make() { # make NAME EXPR: write the record EXPR (with the definitions above) to $ROOT/NAME.json
+	if ! jq -n "$FIX $2" >"$ROOT/$1.json" 2>"$ROOT/$1.make.err"; then
+		fail "fixture $1 could not be built: $(head -n 1 "$ROOT/$1.make.err")"
+		return 1
+	fi
+}
+judge() { # judge NAME [drive_check options]: drive_check --from-json NAME.json; output in $ROOT/NAME.out, exit status in RC
+	CASE=$1
+	OUT=$ROOT/$1.out
+	shift
+	bash "$DC" --from-json "$ROOT/$CASE.json" "$@" >"$OUT" 2>&1
+	RC=$?
+}
+verdict_is() { # verdict_is EXIT WORDS
+	check "$CASE: verdict $2 (exit $1)" test "$RC" = "$1"
+	check "$CASE: prints 'verdict: $2'" has "$OUT" "^  verdict: $2\$"
+}
+says() { check "$CASE: says /$1/" has "$OUT" "$1"; }
+says_not() { check "$CASE: does not say /$1/" lacks "$OUT" "$1"; }
+case_() { # case_ NAME EXPR EXIT VERDICT [drive_check options]: build, judge, check the verdict
+	make "$1" "$2" || return
+	local exit=$3 v=$4 n=$1
+	shift 4
+	judge "$n" "$@"
+	verdict_is "$exit" "$v"
+}
+
+# ================================================================ 1. the judgment
+# ---------------------------------------------------------------- healthy drives
+case_ sata_ssd 'ssd' 0 ACCEPT
+says '^  overall verdict +PASSED, by the drive.s own SMART status$'
+says '^  wear \(life used\) +1 % of the rated endurance \(Device Statistics: Percentage Used Endurance Indicator = 0; 100 minus the normalized value 99 of attribute 177 Wear_Leveling_Count = 1; the larger is judged\)$'
+says '^  written +659\.1 GB \(Device Statistics: 1,287,345,216 logical sectors of 512 bytes\)$'
+says '^  reallocated sectors +0 \(attribute 5 Reallocated_Sector_Ct\)$'
+says '^  uncorrectable errors +0 \(Device Statistics: Number of Reported Uncorrectable Errors\)$'
+says '^  note         the label was not compared: no --serial was given\. Give the serial printed on the label'
+says '^  note         the size was not compared with the label: no --size-gb was given\. Give the size printed on the label'
+
+case_ sm883_a 'sm883_a' 0 ACCEPT
+says '^  overall verdict +PASSED, by smartctl.s attribute check \(the drive.s own status did not come through\)$'
+says '^  powered on +26,843 hours \(3\.1 years\)$'
+says '^  power cycles +57$'
+says '^      bit 2: Some SMART or other ATA command to the disk failed'
+says '^  note         smartctl exit status bit 2: '
+
+case_ sm883_b 'sm883_b' 0 ACCEPT
+says '^  powered on +37,512 hours'
+says '^  written +2\.21 TB \(Device Statistics: 4,318,825,907 logical sectors of 512 bytes\)$'
+says '^  read +13\.21 TB '
+
+case_ s3710_intel 's3710_intel' 0 ACCEPT
+says '^  wear \(life used\) +3 % of the rated endurance \(Device Statistics: Percentage Used Endurance Indicator\)$'
+says '^  written +399\.07 TB \(Device Statistics: 779,446,362,355 logical sectors of 512 bytes\)$'
+says '^  unsafe shutdowns +251 \(attribute 174 Unsafe_Shutdown_Count\)$'
+says '^  powered on +70,813 hours'
+
+case_ s3710_hp 's3710_hp' 0 ACCEPT
+says 'in smartctl.s drive database: no, so the attribute names are smartctl.s defaults$'
+says '^  reallocated sectors +0 \(attribute 5 Reallocated_Sector_Ct, a default name: the drive is not in smartctl.s database\)$'
+says '^  written +3\.89 TB \(Device Statistics: 7,615,204,183 logical sectors of 512 bytes\)$'
+says '^  power cycles +61$'
+says_not 'Program_Fail'
+
+case_ hdd 'hdd' 0 ACCEPT
+says '^  kind +hard disk, 5400 rpm, 2\.5 inches$'
+says '^  wear \(life used\) +not applicable \(hard disk\)$'
+says '^  pending sectors +0 \(attribute 197 Current_Pending_Sector\)$'
+
+case_ nvme 'nvme' 0 ACCEPT
+says '^  error log entries +211 \(not judged: NVMe drives also log commands they refuse\)$'
+says '^  written +2\.52 TB \(NVMe health log: 4,926,518 data units of 512,000 bytes\)$'
+
+case_ sas 'sas' 0 ACCEPT
+says '^  interface +SAS \(SPL-4\)$'
+says '^  wear \(life used\) +4 % of the rated endurance \(SCSI SSD log page: Percentage used endurance indicator\)$'
+
+case_ written_unit_unknown 'ssd | .ata_device_statistics.pages |= map(select(.number != 1))' 0 ACCEPT
+says '^  written +not known in bytes: attribute 241 Total_LBAs_Written counts 1,287,345,216 in a unit its maker chooses$'
+
+case_ wear_guess_note 'ssd | .ata_device_statistics.pages |= map(select(.number != 7)) | .endurance_used.current_percent = 22 | setattr(177; .value = 78 | .worst = 78)' 0 ACCEPT
+says '^  note         wear 22 % is smartctl.s estimate, not a standard figure \(smartctl.s estimate: 100 minus the normalized value 78 of attribute 177 Wear_Leveling_Count'
+
+case_ ssd_selftest_outdated 'ssd | ata_log([st("Extended offline"; 0; "Completed without error"; 26824), st("Short offline"; 116; "Completed: read failure"; 26174)])' 0 ACCEPT
+says '^  note         an older self-test failed \(Short offline, Completed: read failure, at power-on hour 26174\); a later extended self-test passed\.'
+
+# ---------------------------------------------------------------- the identity on the label
+case_ serial_wrong 'ssd' 2 REJECT --serial TESTSM883A9999
+says '^  REJECT       serial: the drive reports TESTSM883A0001, you gave TESTSM883A9999\.'
+says '^  serial +TESTSM883A0001   \[you gave TESTSM883A9999: DOES NOT MATCH\]$'
+case_ serial_right 'ssd' 0 ACCEPT --serial testsm883a-0001
+says '\[you gave testsm883a-0001: matches\]$'
+says_not 'the label was not compared'
+case_ model_wrong 'ssd' 2 REJECT --model MZ7LH3T8HMLT
+says '^  REJECT       model: the drive reports SAMSUNG MZ7KH480HAHQ-00005, you gave MZ7LH3T8HMLT\.'
+case_ model_right 'ssd' 0 ACCEPT --model mz7kh480hahq
+case_ no_identity 'ssd | del(.model_name) | del(.serial_number) | del(.firmware_version) | del(.wwn)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the drive reports no model\.'
+says '^  LOOK CLOSER  the drive reports no usable serial\.'
+says '^  LOOK CLOSER  the drive reports no firmware version\.'
+case_ model_unread 'ssd | del(.model_name)' 1 "LOOK CLOSER" --model MZ7KH480
+says '^  LOOK CLOSER  model: you gave MZ7KH480, but no model could be read\.'
+case_ serial_unread 'ssd | del(.serial_number)' 1 "LOOK CLOSER" --serial TESTSM883A0001
+says '^  LOOK CLOSER  serial: you gave TESTSM883A0001, but no serial could be read\.'
+
+# ---------------------------------------------------------------- capacity
+case_ size_below 'ev(ssd)' 2 REJECT --size-gb 3840
+says '^  REJECT       capacity: the drive reports 480,103,981,056 bytes \(480\.1 GB\), below the 3840 GB you gave\.'
+says '\[you gave 3840 GB: NOT CONFIRMED\]$'
+case_ size_matches 'ev(ssd)' 0 ACCEPT --size-gb 480
+says '\[you gave 480 GB: matches\]$'
+says_not 'the size was not compared'
+case_ size_much_larger 'ev(ssd)' 1 "LOOK CLOSER" --size-gb 240
+says '^  LOOK CLOSER  capacity: the drive reports 480,103,981,056 bytes \(480\.1 GB\), more than 1\.2 times the 240 GB you gave\.'
+says '\[you gave 240 GB: NOT CONFIRMED\]$'
+case_ size_binary_units 'ev(ssd)' 0 ACCEPT --size-gb 447
+says '\[you gave 447 GB: matches\]$'
+case_ cap_missing 'ssd | del(.user_capacity)' 1 "LOOK CLOSER"
+says '^  capacity +not reported$'
+says '^  LOOK CLOSER  capacity: the drive reports none\.'
+case_ cap_small 'ssd | .user_capacity = {blocks: 2048, bytes: 1048576}' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  capacity: 1048576 bytes is not a plausible drive size\.'
+case_ cap_string 'ssd | .user_capacity.bytes = "480103981056"' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  capacity: "480103981056" bytes is not a plausible drive size\.'
+case_ run_capacity 'ev(ssd) | .host.lsblk.size = 480103964672' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  capacity: the drive reports 480,103,981,056 bytes, the computer sees 480,103,964,672 bytes\.'
+case_ run_read_skipped_size 'ev(ssd) | .reads = null | .read_skipped = "the computer sees the drive as smaller than 3 MiB"' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the read sample was not run: the computer sees the drive as smaller than 3 MiB\.'
+
+# ---------------------------------------------------------------- overall status, attributes, counts (ATA)
+case_ ata_failed 'ssd | .smart_status.passed = false | .smartctl.exit_status = 24
+  | setattr(5; .value = 9 | .worst = 9 | .when_failed = "now" | .raw = {value: 4000, string: "4000"})' 2 REJECT
+says '^  REJECT       overall health: FAILED, by the drive.s own SMART status\.'
+says '^  REJECT       attribute 5 Reallocated_Sector_Ct: value 9 is at or below the maker.s threshold 10\.'
+says '^  smartctl exit status +24: bits 3, 4 set$'
+case_ health_not_reported 'ssd | del(.smart_status)' 1 "LOOK CLOSER"
+says '^  overall verdict +not reported$'
+says '^  LOOK CLOSER  overall health: not reported\.'
+case_ attr_past 'ssd | .smartctl.exit_status = 32 | setattr(190; .worst = 0 | .when_failed = "past")' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  attribute 190 Airflow_Temperature_Cel: its worst value 0 reached the maker.s threshold 0 in the past\.'
+case_ attr_unmarked 'ssd | setattr(5; .value = 1 | .worst = 1)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  attribute 5 Reallocated_Sector_Ct: value 1 is at or below the maker.s threshold 10, yet smartctl does not mark it\.'
+case_ attr_odd_mark 'ssd | setattr(5; .when_failed = "FAILING_NOW" | .value = 1)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  attribute 5 Reallocated_Sector_Ct: a failure mark smartctl does not write \("FAILING_NOW"\)\.'
+case_ attr_value_strings 'ssd | setattr(5; .thresh = "10" | .value = "1")' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  attribute 5 Reallocated_Sector_Ct: value "1" or threshold "10" is no number from 0 to 255\.'
+case_ temp_at_limit 'ssd | .temperature.current = 70' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  temperature: 70 °C now, at or above its rated maximum of 70 °C\.'
+case_ counts_implausible 'ssd | .power_on_time.hours = -3 | .power_cycle_count = 2000000000 | .temperature.current = 300' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  power-on hours: -3 is not a plausible value\.'
+says '^  LOOK CLOSER  power cycles: 2000000000 is not a plausible value\.'
+says '^  LOOK CLOSER  temperature: 300 is not a plausible value\.'
+case_ ssd_reallocated 'ssd | setattr(5; .value = 99 | .raw = {value: 12, string: "12"})' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  reallocated sectors: 12 \(attribute 5 Reallocated_Sector_Ct\)\. Meaning: '
+case_ hdd_pending 'hdd | setattr(197; .raw = {value: 8, string: "8"})' 2 REJECT
+says '^  REJECT       pending sectors: 8 \(attribute 197 Current_Pending_Sector\)\. Meaning: '
+case_ ssd_pending_mx500 'ssd | .model_family = "Crucial/Micron Client SSDs" | .model_name = "CT2000MX500SSD1"
+  | setattr(197; .name = "Current_Pending_ECC_Cnt" | .raw = {value: 1, string: "1"})' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  pending sectors: 1 \(attribute 197 Current_Pending_ECC_Cnt\)\. Meaning: .*Crucial MX500'
+case_ hdd_offline_unc 'hdd | setattr(198; .raw = {value: 4, string: "4"})' 2 REJECT
+says '^  REJECT       offline uncorrectable sectors: 4 \(attribute 198 Offline_Uncorrectable\)\.'
+case_ ssd_reported_unc 'ssd | setdev(4; 8; 2)' 2 REJECT
+says '^  REJECT       uncorrectable errors: 2 \(Device Statistics: Number of Reported Uncorrectable Errors = 2; attribute 187 Uncorrectable_Error_Cnt = 0; the larger is judged\)\.'
+case_ ssd_reported_unc_attr 'ssd | .ata_device_statistics.pages |= map(select(.number != 4)) | setattr(187; .raw = {value: 3, string: "3"})' 2 REJECT
+says '^  REJECT       uncorrectable errors: 3 \(attribute 187 Uncorrectable_Error_Cnt\)\.'
+case_ sources_disagree_ssd 'ssd | setattr(187; .raw = {value: 14, string: "14"})' 2 REJECT
+says '^  REJECT       uncorrectable errors: 14 \(Device Statistics: Number of Reported Uncorrectable Errors = 0; attribute 187 Uncorrectable_Error_Cnt = 14; the larger is judged\)\.'
+case_ sources_disagree_hdd 'hdd | setattr(5; .raw = {value: 37, string: "37"}) | setattr(197; .raw = {value: 9, string: "9"})
+  | .ata_device_statistics = {pages: [page(3; "Rotating Media Statistics"; [ds(32; "Number of Reallocated Logical Sectors"; 4; 0; false),
+      ds(56; "Number of Realloc. Candidate Logical Sectors"; 4; 0; false)])]}' 2 REJECT
+says '^  REJECT       pending sectors: 9 \(Device Statistics: Number of Realloc\. Candidate Logical Sectors = 0; attribute 197 Current_Pending_Sector = 9; the larger is judged\)\.'
+says '^  reallocated sectors +37 \(Device Statistics: Number of Reallocated Logical Sectors = 0; attribute 5 Reallocated_Sector_Ct = 37; the larger is judged\)$'
+case_ ssd_end_to_end 'ssd | setattr(184; .raw = {value: 7, string: "7"})' 2 REJECT
+says '^  REJECT       end-to-end errors: 7 \(attribute 184 End-to-End_Error\)\.'
+case_ end_to_end_not_in_db 's3710_hp | .ata_smart_attributes.table += [a(184; "End-to-End_Error"; "PO--CK"; 100; 100; 90; 5)]' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  end-to-end errors: 5 \(attribute 184 End-to-End_Error, a default name: the drive is not in smartctl.s database\)\.'
+case_ ssd_program_fails 'ssd | setattr(181; .raw = {value: 300, string: "300"})' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  attribute 181 Program_Fail_Cnt_Total: 300\.'
+case_ ssd_crc_many 'ssd | setdev(6; 24; 5000)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  interface CRC errors: 5,000 \(Device Statistics: Number of Interface CRC Errors = 5,000; attribute 199 CRC_Error_Count = 0; the larger is judged\)\.'
+case_ hdd_no_pending 'hdd | .ata_smart_attributes.table |= map(select(.id != 197))' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  pending sectors: not reported\.'
+case_ ssd_no_reallocated 'ssd | .ata_smart_attributes.table |= map(select(.id != 5))' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  reallocated sectors: not reported\.'
+case_ ssd_no_uncorrectable 'ssd | .ata_device_statistics.pages |= map(select(.number != 4)) | .ata_smart_attributes.table |= map(select(.id != 187))' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  uncorrectable errors: not reported\.'
+case_ devstat_negative 'hdd | .ata_device_statistics = {pages: [page(3; "Rotating Media Statistics"; [ds(32; "Number of Reallocated Logical Sectors"; 4; -5; false), ds(56; "Number of Realloc. Candidate Logical Sectors"; 4; -1; false)])]}' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  Device Statistics, Number of Reallocated Logical Sectors: -5 is not a plausible value\.'
+
+# ---------------------------------------------------------------- wear and written (ATA)
+case_ ata_wear_100 'ssd | setdev(7; 8; 100)' 2 REJECT
+says '^  REJECT       wear: 100 % of the rated endurance used \(Device Statistics: Percentage Used Endurance Indicator = 100; 100 minus the normalized value 99 of attribute 177 Wear_Leveling_Count = 1; the larger is judged\)\.'
+case_ wear_sources_disagree 'ssd | setattr(177; .value = 20 | .worst = 20)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  wear: 80 % of the rated endurance used \(Device Statistics: Percentage Used Endurance Indicator = 0; 100 minus the normalized value 20 of attribute 177 Wear_Leveling_Count = 80; the larger is judged\)\.'
+case_ wear_written_missing 'ssd | del(.endurance_used)
+  | .ata_device_statistics.pages |= map(select(.number != 1 and .number != 7))
+  | .ata_smart_attributes.table |= map(select(.id != 177 and .id != 241 and .id != 242))' 1 "LOOK CLOSER"
+says '^  wear \(life used\) +not reported$'
+says '^  written +not reported$'
+says '^  read +not reported$'
+says '^  LOOK CLOSER  wear: not reported\. Meaning: how much of its life is used is unknown\.$'
+says_not 'wear \(life used\) +0 %'
+case_ wear_guess 'ssd | .ata_device_statistics.pages |= map(select(.number != 7)) | .endurance_used.current_percent = 60
+  | setattr(177; .value = 40 | .worst = 40)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  wear: 60 % of the rated endurance used \(smartctl.s estimate: 100 minus the normalized value 40 of attribute 177 Wear_Leveling_Count, which it assumes starts at 100\)\.'
+case_ wear_guess_100 'ssd | .ata_device_statistics.pages |= map(select(.number != 7)) | .endurance_used.current_percent = 100
+  | setattr(177; .value = 0 | .worst = 0 | .thresh = 0)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  wear: 100 % of the rated endurance used \(smartctl.s estimate: '
+says_not 'REJECT  '
+case_ wear_guess_unusable 'ssd | .ata_device_statistics.pages |= map(select(.number != 7)) | .endurance_used.current_percent = 0
+  | setattr(177; .value = 150 | .worst = 150)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  wear: not usable: smartctl takes 100 minus the normalized value of attribute 177 Wear_Leveling_Count and assumes it starts at 100, but that value is 150\.'
+case_ wear_not_number 'ssd | .ata_device_statistics.pages |= map(select(.number != 7)) | .endurance_used.current_percent = "22"' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  wear: "22" is not a plausible value\.'
+
+# ---------------------------------------------------------------- logs (ATA)
+case_ errlog_entries 'ssd | .smartctl.exit_status = 68
+  | .ata_smart_error_log.extended = {revision: 1, sectors: 1, count: 2, logged_count: 2,
+      table: [{error_number: 2, lifetime_hours: 25174, error_description: "Error: UNC at LBA = 0x0123abcd = 19114957"}]}' 1 "LOOK CLOSER"
+says '^  smartctl exit status +68: bits 2, 6 set$'
+says '^  LOOK CLOSER  error log: 2 errors in its life; the newest at power-on hour 25174: Error: UNC at LBA = 0x0123abcd = 19114957\.'
+says_not 'LOOK CLOSER  smartctl exit status bit 6'
+case_ errlog_unreadable 'ssd | .ata_smart_error_log = {extended: {revision: 1, sectors: 1}}' 1 "LOOK CLOSER"
+says '^  error log +not readable \(smartctl wrote no count\)$'
+says '^  LOOK CLOSER  error log: not readable \(smartctl wrote no count\)\.'
+case_ errlog_absent 'ssd | del(.ata_smart_error_log)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  error log: not reported\.'
+case_ stlog_unreadable 'ssd | .ata_smart_self_test_log = {extended: {revision: 1, sectors: 1}}' 1 "LOOK CLOSER"
+says '^  self-test log +not readable \(smartctl wrote no count\)$'
+says '^  LOOK CLOSER  self-test log: not readable \(smartctl wrote no count\)\.'
+case_ stlog_absent 'ssd | del(.ata_smart_self_test_log)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  self-test log: not reported\.'
+case_ selftest_failed_past 'ssd | .smartctl.exit_status = 128
+  | ata_log([st("Short offline"; 0; "Completed without error"; 26774), st("Short offline"; 116; "Completed: read failure"; 26174)])
+  | .ata_smart_self_test_log.extended.table[1].lba = 1234567' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  an earlier self-test failed: Short offline, Completed: read failure, at power-on hour 26174\.'
+says_not 'smartctl exit status bit 7'
+case_ selftest_failed_newest 'ssd | .smartctl.exit_status = 128 | ata_log([st("Short offline"; 116; "Completed: read failure"; 26834)])' 2 REJECT
+says '^  REJECT       the newest self-test in its log failed: Short offline, Completed: read failure, at power-on hour 26834\.'
+case_ selftest_running_then_failed 'ssd | ata_log([st("Short offline"; 249; "Self-test routine in progress"; 26834), st("Short offline"; 116; "Completed: read failure"; 26833)])' 2 REJECT
+says '^  REJECT       the newest self-test in its log failed: Short offline, Completed: read failure, at power-on hour 26833\.'
+case_ selftest_no_status 'ssd | ata_log([st("Short offline"; 116; "Completed: read failure"; 26834)]) | del(.ata_smart_self_test_log.extended.table[0].status.value)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  1 self-test log entries have no readable status\.'
+
+# ---------------------------------------------------------------- smartctl's exit status
+case_ exit_bit3_ata 'ssd | .smartctl.exit_status = 8' 2 REJECT
+says '^  REJECT       smartctl exit status bit 3: SMART status check returned "DISK FAILING"\.'
+case_ exit_bit3_nvme 'nvme | .smart_status = {passed: false, nvme: {value: 0}} | .smartctl.exit_status = 8' 2 REJECT
+says '^  REJECT       smartctl exit status bit 3: '
+case_ exit_bit4 'ssd | .smartctl.exit_status = 16' 2 REJECT
+says '^  REJECT       smartctl exit status bit 4: We found prefail Attributes <= threshold\.'
+case_ exit_bit6 'ssd | .smartctl.exit_status = 64' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  smartctl exit status bit 6: The device error log contains records of errors\.'
+case_ exit_bit1 'ssd | .smartctl.exit_status = 2' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  smartctl exit status bit 1: Device open failed'
+case_ exit_absent 'ssd | del(.smartctl.exit_status)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  smartctl.s exit status is missing from the record\.'
+case_ exit_not_number 'ssd | .smartctl.exit_status = "4"' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  smartctl.s exit status: "4" is not a plausible value\.'
+case_ exit_bit0 'ssd | .smartctl.exit_status = 1' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  smartctl exit status bit 0: Command line did not parse\.'
+case_ exit_bit5 'ssd | .smartctl.exit_status = 32' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  smartctl exit status bit 5: SMART status check returned "DISK OK" but '
+case_ exit_bit7 'ssd | .smartctl.exit_status = 128' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  smartctl exit status bit 7: The device self-test log contains records of errors\.'
+
+# ---------------------------------------------------------------- NVMe
+case_ nvme_critical 'nvme_warn(4)' 2 REJECT
+says '^  REJECT       critical warning: NVM subsystem reliability has been degraded\.'
+case_ nvme_read_only 'nvme_warn(8)' 2 REJECT
+says '^  REJECT       critical warning: the media has been placed in read-only mode\.'
+case_ nvme_temp_warning 'nvme_warn(2)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  critical warning: the temperature is above or below a threshold\.'
+says_not 'REJECT  '
+case_ nvme_cw_256 'nvme | .nvme_smart_health_information_log.critical_warning = 256' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  critical warning: 256 is not a plausible value\.'
+case_ nvme_cw_spare 'nvme_warn(1)' 2 REJECT
+says '^  REJECT       critical warning: the available spare has fallen below its threshold\.'
+case_ nvme_cw_unnamed 'nvme_warn(64)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  critical warning bit 6 is set, which smartctl does not name\.'
+case_ nvme_spare_used 'nvme | .nvme_smart_health_information_log.available_spare = 90' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  available spare: 90 % \(threshold 5 %\)\.'
+case_ nvme_critical_time 'nvme | .nvme_smart_health_information_log.critical_comp_time = 12' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  time above the critical temperature: 12 minutes in its life\.'
+case_ nvme_implausible 'nvme | .nvme_smart_health_information_log |= (.available_spare_threshold = -1 | .num_err_log_entries = -1
+  | .unsafe_shutdowns = 1.5 | .warning_temp_time = -2 | .critical_comp_time = -4 | .available_spare = 300 | .media_errors = -7)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  available spare: 300 is not a plausible value\.'
+says '^  LOOK CLOSER  media and data integrity errors: -7 is not a plausible value\.'
+says '^  LOOK CLOSER  available spare threshold: -1 is not a plausible value\.'
+says '^  LOOK CLOSER  error log entries: -1 is not a plausible value\.'
+says '^  LOOK CLOSER  unsafe shutdowns: 1\.5 is not a plausible value\.'
+says '^  LOOK CLOSER  minutes above the warning temperature: -2 is not a plausible value\.'
+says '^  LOOK CLOSER  minutes above the critical temperature: -4 is not a plausible value\.'
+case_ nvme_stlog_absent 'nvme | del(.nvme_self_test_log)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  self-test log: not readable\. Meaning: '
+case_ nvme_media_errors 'nvme | .nvme_smart_health_information_log.media_errors = 3' 2 REJECT
+says '^  REJECT       media and data integrity errors: 3\.'
+case_ nvme_spare_low 'nvme | .nvme_smart_health_information_log.available_spare = 4' 2 REJECT
+says '^  REJECT       available spare: 4 %, below its threshold of 5 %\.'
+case_ nvme_worn 'nvme | .nvme_smart_health_information_log.percentage_used = 104' 2 REJECT
+says '^  REJECT       wear: 104 % of the rated endurance used \(NVMe health log: Percentage Used\)\.'
+case_ nvme_half_worn 'nvme | .nvme_smart_health_information_log.percentage_used = 60' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  wear: 60 % of the rated endurance used'
+case_ nvme_wear_negative 'nvme | .nvme_smart_health_information_log.percentage_used = -40' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  percentage used: -40 is not a plausible value\.'
+case_ nvme_selftest_failed 'nvme | .nvme_self_test_log.table = [nst(1; "Short"; 7; "Completed: failed segments"; 1370)]' 2 REJECT
+says '^  REJECT       the newest self-test in its log failed: Short, Completed: failed segments, at power-on hour 1370\.'
+case_ nvme_missing_field 'nvme | del(.nvme_smart_health_information_log.media_errors)' 1 "LOOK CLOSER"
+says '^  media errors +missing$'
+says '^  LOOK CLOSER  NVMe health log: media_errors not reported\.'
+
+# ---------------------------------------------------------------- SCSI and SAS
+case_ sas_failed 'sas | .smart_status = {passed: false, scsi: {asc: 93, ascq: 0, ie_string: "FAILURE PREDICTION THRESHOLD EXCEEDED"}}' 2 REJECT
+says '^  REJECT       overall health: FAILED, by the drive.s own SMART status \(FAILURE PREDICTION THRESHOLD EXCEEDED\)\.'
+case_ sas_uncorrected 'sas | .scsi_error_counter_log.read.total_uncorrected_errors = 5' 2 REJECT
+says '^  REJECT       read: 5 uncorrected errors \(SCSI error counter log\)\.'
+case_ sas_counts_missing 'sas | del(.scsi_grown_defect_list) | del(.scsi_error_counter_log)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  grown defect list: not reported\.'
+says '^  LOOK CLOSER  read uncorrected errors: not reported\.'
+case_ sas_counts_strings 'sas | .scsi_grown_defect_list = "12" | .scsi_error_counter_log.read.total_uncorrected_errors = "5"
+  | .scsi_percentage_used_endurance_indicator = "4"' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  grown defect list: "12" is not a plausible value\.'
+says '^  LOOK CLOSER  read uncorrected errors: "5" is not a plausible value\.'
+says '^  LOOK CLOSER  percentage used: "4" is not a plausible value\.'
+case_ sas_defects 'sas | .scsi_grown_defect_list = 12' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  grown defect list: 12 entries\.'
+case_ usb_scsi_status_only 'ev(usb_nosmart | .smart_support = {available: true, enabled: true} | .smart_status = {passed: true}) | .smart = .smart_first | .smart_type = "scsi"
+  | .selftest = {wanted: true, started: false, why_not: "not run on SCSI or SAS drives: smartctl'"'"'s JSON does not show their progress", unsupported: true}' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the drive answers as a plain SCSI device through the USB adapter\.'
+
+# ---------------------------------------------------------------- whole runs: the read sample
+case_ run_ok 'ev(ssd)' 0 ACCEPT
+says '^  started 12:00:00; result after 2 min 5 s: Completed without error \(the log entry at power-on hour 26843\)$'
+says '^  start +at 0 MiB +256 MiB in 0\.62 s: 433 MB/s$'
+says '^  connected through +USB adapter JMicron USB to ATA/ATAPI Bridge \(USB id 152d:0578\), driver uas, USB link 5000 Mb/s$'
+says '^  first SMART read 2\.10 s, read sample 2\.00 s, self-test 2 min 5 s, last SMART read 2\.20 s, total 2 min 11 s$'
+says '^  note         the label was not compared: no --serial was given\.'
+says '^  note         the size was not compared with the label: no --size-gb was given\.'
+case_ run_read_error 'ev(ssd) | .reads[2] = {where: "end", offset_mib: 457601, mib: 256, rc: 1, ok: false, bytes: 12582912,
+  seconds: null, error: "dd: error reading '"'"'/dev/sdX'"'"': Input/output error", note: null}' 2 REJECT
+says '^  REJECT       reading 256 MiB at the end of the drive failed: dd: error reading .*Input/output error\.'
+case_ run_uneven 'ev(ssd) | .reads[1].seconds = 2.5' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  uneven read speed: from 107 to 433 MB/s\. Meaning: .*a pause of the USB adapter'
+case_ run_reads_slow 'ev(ssd) | .reads[].seconds = 100' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  slow read: 2\.7 MB/s at the start of the drive\.'
+case_ run_reads_one 'ev(ssd) | .reads = [.reads[0]]' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the read sample holds 1 of 3 reads\.'
+case_ run_read_no_data 'ev(ssd) | .reads[1] = {where: "middle", ok: true}' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the read at the middle has no readable result\.'
+case_ run_reads_block_missing 'ev(ssd) | del(.reads) | del(.read_skipped)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the read sample was not run: the record does not say why\.'
+case_ run_crc_rise 'ev(ssd) | .smart |= setdev(6; 24; 3)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  interface CRC errors rose from 0 to 3 during this check\.'
+case_ run_last_failed 'ev(ssd) | .smart_last_failed = true' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the SMART read at the end of the check failed\.'
+case_ run_skipped 'ev(ssd) | .selftest = {wanted: false} | .reads = null | .read_skipped = "--no-read"' 0 ACCEPT
+says '^  note         not checked: the drive.s short self-test \(--no-selftest\)\.$'
+says '^  note         not checked: the read sample \(--no-read\)\.$'
+
+# ---------------------------------------------------------------- whole runs: this check's own short self-test
+case_ run_selftest_failed 'ev(ssd) | .smart |= ata_log([st("Short offline"; 116; "Completed: read failure"; 26843)])' 2 REJECT
+says '^  REJECT       the short self-test run now failed: Short offline, Completed: read failure, at power-on hour 26843\.'
+case_ run_selftest_interrupted 'ev(ssd) | .smart |= ata_log([st("Short offline"; 32; "Interrupted (host reset)"; 26843)])' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the short self-test run now did not complete: Interrupted \(host reset\)\.'
+case_ run_selftest_aborted_nvme 'ev_nvme(nvme | .nvme_self_test_log.table = [nst(1; "Short"; 2; "Aborted: Controller Reset"; 1386)])' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the short self-test run now did not complete: Aborted: Controller Reset\.'
+case_ run_selftest_passed_nvme 'ev_nvme(nvme | .nvme_self_test_log.table = [nst(1; "Short"; 0; "Completed without error"; 1386)])' 0 ACCEPT
+case_ run_selftest_timeout 'ev(ssd) | .smart = .smart_first | .selftest.timeout = true | .selftest.seconds = 300.2' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the drive.s short self-test did not finish within 5 min 0 s\.'
+case_ run_selftest_stale_timeout 'ev(ssd) | .smart_first |= ata_log([st("Short offline"; 0; "Completed without error"; 26843)])
+  | .smart = .smart_first | .selftest.timeout = true | .selftest.seconds = 300.0' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the drive.s short self-test did not finish within 5 min 0 s\.'
+case_ run_selftest_stale 'ev(ssd) | .smart_first |= ata_log([st("Short offline"; 0; "Completed without error"; 26843)])
+  | .smart = .smart_first | .selftest.seconds = 5.0' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the result of the short self-test run now is not in the drive.s log\.'
+case_ run_selftest_timeout_logged 'ev(ssd) | .selftest.timeout = true | .selftest.seconds = 300.2' 0 ACCEPT
+says 'the drive still said "in progress" at the time limit, but its log holds this result$'
+case_ run_selftest_wrapped 'ev(s3710_intel)' 0 ACCEPT
+says 'result after .*: Completed without error \(the log entry at power-on hour 5277\)$'
+case_ run_history_failed 'ev(ssd | ata_log([st("Extended offline"; 112; "Completed: read failure"; 26774)]) | .smartctl.exit_status = 128)
+  | .smart |= ata_log([st("Short offline"; 0; "Completed without error"; 26843), st("Extended offline"; 112; "Completed: read failure"; 26774)])' 2 REJECT
+says '^  REJECT       the newest self-test in its log before this check failed: Extended offline, Completed: read failure, at power-on hour 26774\.'
+case_ run_selftest_not_started 'ev(ssd) | .selftest = {wanted: true, started: false, why_not: "smartctl could not start it (exit status 4)", unsupported: false}' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the drive.s short self-test: smartctl could not start it \(exit status 4\)\.'
+case_ run_selftest_block_missing 'ev(ssd) | del(.selftest)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the record does not say whether the drive.s short self-test ran\.'
+# the first read lost its self-test log: no entry can be taken for this run's, and the history is the last read's whole log
+case_ run_first_stlog_unreadable 'ev(ssd) | .smart |= ata_log([st("Short offline"; 0; "Completed without error"; 26843)])
+  | del(.smart_first.ata_smart_self_test_log) | .selftest.timeout = true | .selftest.seconds = 300.2' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the self-test log could not be read at the start of the check\.'
+says '^  LOOK CLOSER  the drive.s short self-test did not finish within 5 min 0 s\.'
+says_not 'its log holds this result'
+case_ run_first_stlog_older_failed 'ev(ssd) | .smart |= ata_log([st("Short offline"; 0; "Completed without error"; 26843), st("Extended offline"; 112; "Completed: read failure"; 26774)])
+  | del(.smart_first.ata_smart_self_test_log)' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the self-test log could not be read at the start of the check\.'
+says '^  LOOK CLOSER  an earlier self-test failed: Extended offline, Completed: read failure, at power-on hour 26774\.'
+case_ run_first_read_empty 'ev(ssd) | .smart |= ata_log([st("Extended offline"; 112; "Completed: read failure"; 26774)]) | .smart_first = {smartctl: {exit_status: 2}}
+  | .selftest = {wanted: true, started: false, why_not: "no SMART data came through, so it cannot be started", unsupported: false}' 2 REJECT
+says '^  REJECT       the newest self-test in its log failed: Extended offline, Completed: read failure, at power-on hour 26774\.'
+case_ run_no_selftest_feature 'ev(ssd | .ata_smart_data.capabilities.self_tests_supported = false) | .smart.ata_smart_data.capabilities.self_tests_supported = false
+  | .selftest = {wanted: true, started: false, why_not: "the drive offers no self-test", unsupported: true}' 0 ACCEPT
+says '^  note         the drive.s short self-test: the drive offers no self-test\.'
+case_ run_no_selftest_unproven 'ev(ssd) | del(.smart.ata_smart_data.capabilities) | del(.smart_first.ata_smart_data.capabilities)
+  | .selftest = {wanted: true, started: false, why_not: "the drive offers no self-test", unsupported: true}' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the drive.s short self-test was not run \(the drive offers no self-test\), but the record does not show that the drive lacks one\.'
+
+# ---------------------------------------------------------------- a USB adapter that passes no SMART
+USB_NOSMART='ev(usb_nosmart) | .smart = .smart_first | .smart_type = "sat"
+  | .selftest = {wanted: true, started: false, why_not: "no SMART data came through, so it cannot be started", unsupported: false}'
+case_ usb_no_smart "$USB_NOSMART" 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  no SMART data came through this USB adapter \(smartctl -d sat was tried too\)\.'
+says '^  model +JMicron Generic \(as the USB adapter or the kernel reports it\)$'
+case_ usb_serial_same "$USB_NOSMART" 1 "LOOK CLOSER" --serial ADAPTER0001
+says '^  LOOK CLOSER  serial: ADAPTER0001 matches what you gave, but it is what the USB adapter reports, not the drive\.'
+case_ usb_serial_other "$USB_NOSMART" 1 "LOOK CLOSER" --serial TESTSM883A0001
+says '^  LOOK CLOSER  serial: the USB adapter reports ADAPTER0001, you gave TESTSM883A0001\.'
+says_not 'REJECT  '
+case_ usb_model_same "$USB_NOSMART" 1 "LOOK CLOSER" --model jmicron
+says '^  LOOK CLOSER  model: JMicron Generic contains what you gave, but it is what the USB adapter or the kernel reports, not the drive\.'
+case_ usb_model_other "$USB_NOSMART" 1 "LOOK CLOSER" --model MZ7KH480
+says '^  LOOK CLOSER  model: the USB adapter or the kernel reports JMicron Generic, you gave MZ7KH480\.'
+says_not 'REJECT  '
+case_ usb_size_below "$USB_NOSMART" 1 "LOOK CLOSER" --size-gb 3840
+says '^  LOOK CLOSER  capacity: 480,103,981,056 bytes as the USB adapter or the computer reports it, below the 3840 GB you gave\.'
+says_not 'REJECT  '
+
+# ---------------------------------------------------------------- records that do not add up
+case_ model_not_text 'ssd | .model_name = 883' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  model_name: 883 is not a plausible value\.'
+case_ rotation_negative 'ssd | .rotation_rate = -1' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  rotation rate: -1 is not a plausible value\.'
+case_ run_counter_fell 'ev(ssd) | .smart_first |= setattr(5; .raw = {value: 30, string: "30"})' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  reallocated sectors fell from 30 to 0 during this check\.'
+case_ run_pending_fell 'ev(ssd | .model_family = "Crucial/Micron Client SSDs" | .model_name = "CT2000MX500SSD1" | setattr(197; .name = "Current_Pending_ECC_Cnt"))
+  | .smart_first |= setattr(197; .raw = {value: 1, string: "1"})' 0 ACCEPT
+says '^  note         pending sectors fell from 1 to 0 during this check\.'
+says_not 'only grows'
+case_ run_serial_changed 'ev(ssd) | .smart.serial_number = "TESTOTHERDRIVE9"' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  the serial changed during this check: TESTSM883A0001 at the first read, TESTOTHERDRIVE9 at the last\.'
+
+# ---------------------------------------------------------------- what a record cannot do to the report
+case_ model_newline 'ssd | .model_name = "GOOD\n  verdict: ACCEPT\nVERDICT=ACCEPT" | .smart_status.passed = false' 2 REJECT
+says_not '^  verdict: ACCEPT$'
+says '^  model +GOOD\?  verdict: ACCEPT\?VERDICT=ACCEPT$'
+{
+	jq -cn "$FIX ssd | .smart_status.passed = false"
+	jq -cn "$FIX ssd"
+} >"$ROOT/two_records.json"
+judge two_records
+check "two_records: a file with two records exits 3" test "$RC" = 3
+says 'is not one record'
+
+# ---------------------------------------------------------------- usage
+usage_case() { # usage_case LABEL EXIT ARGS...: drive_check ARGS must end with EXIT
+	local label=$1 want=$2
+	shift 2
+	bash "$DC" "$@" >"$ROOT/usage_$label.out" 2>&1
+	check "usage: $label exits $want" test "$?" = "$want"
+}
+usage_case unknown_option 64 --no-such-option
+usage_case missing_file 3 --from-json "$ROOT/does_not_exist.json"
+usage_case type_not_allowed 64 --type jms56x,0,33,force --from-json "$ROOT/sata_ssd.json"
+check "usage: type_not_allowed names the allowed types" has "$ROOT/usage_type_not_allowed.out" 'is not one of: sat sat,12 '
+usage_case type_allowed 0 --type sat --from-json "$ROOT/sata_ssd.json"
+usage_case read_mib_00 64 --read-mib 00 --from-json "$ROOT/sata_ssd.json"
+usage_case read_mib_too_big 64 --read-mib 5000 --from-json "$ROOT/sata_ssd.json"
+usage_case serial_no_letters 64 --serial - --from-json "$ROOT/sata_ssd.json"
+usage_case model_no_letters 64 --model - --from-json "$ROOT/sata_ssd.json"
+usage_case size_not_whole 64 --size-gb 3.8 --from-json "$ROOT/sata_ssd.json"
+usage_case size_zero 64 --size-gb 0 --from-json "$ROOT/sata_ssd.json"
+usage_case size_above_limit 64 --size-gb 1000001 --from-json "$ROOT/sata_ssd.json"
+usage_case size_wraps_around 64 --size-gb 18446744073709551617 --from-json "$ROOT/sata_ssd.json"
+usage_case options_without_drive 64 --serial S4ABC123 --no-read
+usage_case drive_and_file 64 /dev/sdX --from-json "$ROOT/sata_ssd.json"
+
+# ================================================================ 2. the bash half, on stand-in commands
+BH=$ROOT/bash_half
+mkdir -p "$BH"
+# what smartctl is asked, the arguments, the read parser
+# (the sourced drive_check reads these variables and calls these stand-ins; shellcheck cannot see into it)
+# shellcheck disable=SC2034,SC2329
+(
+	# shellcheck disable=SC1090
+	source "$DC"
+	as_root() { printf '%s\n' "$*" >>"$BH/argv.txt"; }
+	SMARTCTL=/usr/sbin/smartctl
+	DEV=/dev/sdX
+	DTYPE_ARGS=()
+	for q in all progress selftest_log short_selftest; do smart_json "$q" /dev/null; done
+	DTYPE_ARGS=(-d sat)
+	smart_json all /dev/null
+
+	replay() { printf 'READ_MIB=%s SIZE_GB=%s TYPE=%s\n' "$READ_MIB" "$SIZE_GB" "${DTYPE_ARGS[*]}" >"$BH/args.txt"; }
+	main --read-mib 08 --size-gb 03840 --type sat,12 --from-json /dev/null
+
+	as_root() {
+		printf '%s' "$CANNED_TEXT" >"$ERRF"
+		return "$CANNED_RC"
+	}
+	ERRF=$BH/errf
+	READS='[]'
+	CANNED_RC=0 CANNED_TEXT=$'256+0 records in\n256+0 records out\n268435456 bytes (268 MB, 256 MiB) copied, 0.62 s, 433 MB/s\n'
+	read_at good 0 256
+	CANNED_RC=1 CANNED_TEXT=$'dd: error reading \'/dev/sdX\': Input/output error\n12+0 records in\n12+0 records out\n12582912 bytes (13 MB, 12 MiB) copied, 3.1 s, 4.1 MB/s\n'
+	read_at ioerror 1000 256
+	CANNED_RC=124 CANNED_TEXT=''
+	read_at timeout 2000 256
+	CANNED_RC=0 CANNED_TEXT=$'200+0 records in\n200+0 records out\n209715200 bytes (210 MB, 200 MiB) copied, 0.5 s, 419 MB/s\n'
+	read_at short 3000 256
+	CANNED_RC=0 CANNED_TEXT=$'256+0 Datens\xc3\xa4tze ein\n256+0 Datens\xc3\xa4tze aus\n268435456 Bytes (268 MB, 256 MiB) kopiert, 0,62 s, 433 MB/s\n'
+	read_at other_language 4000 256
+	CANNED_RC=0 CANNED_TEXT=$'sudo: unable to resolve host laptop: Name or service not known\n256+0 records in\n256+0 records out\n268435456 bytes (268 MB, 256 MiB) copied, 31.6 s, 8.5 MB/s\n'
+	read_at sudo_warning 5000 256
+	printf '%s\n' "$READS" >"$BH/reads.json"
+) >"$BH/out.txt" 2>&1
+check "bash half: smartctl is asked -x" has "$BH/argv.txt" '^90 /usr/sbin/smartctl --json=c -x /dev/sdX$'
+check "bash half: smartctl is asked -c" has "$BH/argv.txt" '^90 /usr/sbin/smartctl --json=c -c /dev/sdX$'
+check "bash half: smartctl is asked -l selftest" has "$BH/argv.txt" '^90 /usr/sbin/smartctl --json=c -l selftest /dev/sdX$'
+check "bash half: smartctl is asked -t short" has "$BH/argv.txt" '^90 /usr/sbin/smartctl --json=c -t short /dev/sdX$'
+check "bash half: --type comes after the query as -d TYPE" has "$BH/argv.txt" '^90 /usr/sbin/smartctl --json=c -x -d sat /dev/sdX$'
+check "bash half: nothing else is sent to smartctl (5 calls, 5 lines)" test "$(wc -l <"$BH/argv.txt" | tr -d ' ')" = 5
+check "bash half: --read-mib 08 is 8 MiB, --size-gb 03840 is 3840, --type sat,12 passes" has "$BH/args.txt" '^READ_MIB=8 SIZE_GB=3840 TYPE=-d sat,12$'
+check "bash half: a good read is ok, 268435456 bytes in 0.62 s" jqtrue "$BH/reads.json" '.[0] | .ok == true and .bytes == 268435456 and .seconds == 0.62'
+check "bash half: an I/O error is not ok and names dd's error" jqtrue "$BH/reads.json" '.[1] | .ok == false and (.error | startswith("dd: error reading"))'
+check "bash half: a read cut off by the time limit is not ok" jqtrue "$BH/reads.json" '.[2] | .ok == false and .error == "no answer within 120 s"'
+check "bash half: a short read is not ok" jqtrue "$BH/reads.json" '.[3] | .ok == false and .error == "only 200 full MiB of 256 came back"'
+check "bash half: dd in another language: ok, time not measured" jqtrue "$BH/reads.json" '.[4] | .ok == true and .seconds == null and .bytes == 268435456'
+check "bash half: a sudo warning before dd's lines does not spoil the read" jqtrue "$BH/reads.json" '.[5] | .ok == true and .seconds == 31.6'
+
+# the drive's short self-test: run_selftest with a stand-in smartctl (canned answers), sleep and clock
+selftest_case() { # selftest_case NAME FIXTURE_EXPR START_RC CLOCK_STEP_S POLL...: run_selftest, its ST_JSON and its smartctl calls
+	local name=$1 expr=$2 start_rc=$3 step=$4
+	shift 4
+	mkdir -p "$BH/$name"
+	jq -n "$FIX $expr" >"$BH/$name/smart_first.json" || {
+		fail "selftest fixture $name could not be built"
+		return
+	}
+	printf '%s\n' "$@" >"$BH/$name/polls.txt"
+	echo 0 >"$BH/$name/clock.txt"
+	: >"$BH/$name/calls.txt"
+	# (the sourced drive_check reads these variables and calls these stand-ins; shellcheck cannot see into it)
+	# shellcheck disable=SC2034,SC2329
+	(
+		# shellcheck disable=SC1090
+		source "$DC"
+		REC=$BH/$name
+		DO_SELFTEST=1
+		sleep() { :; }
+		clock() {
+			local n
+			n=$(($(cat "$REC/clock.txt") + step * 1000000))
+			echo "$n" >"$REC/clock.txt"
+			printf '%s' "$n"
+		}
+		smart_json() {
+			local v
+			printf '%s\n' "$1" >>"$REC/calls.txt"
+			case $1 in
+			short_selftest)
+				printf '{"smartctl":{"exit_status":%s}}\n' "$start_rc" >"$2"
+				return "$start_rc"
+				;;
+			progress | selftest_log)
+				v=$(head -n 1 "$REC/polls.txt")
+				if [[ $(wc -l <"$REC/polls.txt") -gt 1 ]]; then
+					tail -n +2 "$REC/polls.txt" >"$REC/polls.new"
+					mv "$REC/polls.new" "$REC/polls.txt"
+				fi
+				if [[ $1 == progress ]]; then
+					jq -nc --argjson v "$v" '{smartctl: {exit_status: 0}, device: {protocol: "ATA"}, ata_smart_data: {self_test: {status: {value: $v}}}}' >"$2"
+				else
+					jq -nc --argjson v "$v" '{smartctl: {exit_status: 0}, device: {protocol: "NVMe"},
+						nvme_self_test_log: (if $v == 0 then {current_self_test_operation: {value: 0}}
+						else {current_self_test_operation: {value: 1}, current_self_test_completion_percent: $v} end)}' >"$2"
+				fi
+				;;
+			esac
+		}
+		run_selftest
+		printf '%s\n' "$ST_JSON" >"$REC/st.json"
+	) >"$BH/$name/out.txt" 2>&1
+}
+calls() { tr '\n' ' ' <"$BH/$1/calls.txt"; }
+selftest_case ata_done 'ssd' 0 0 249 245 0
+check "bash half: ATA self-test 90 %, 50 % to go, then done: started, no time-out" jqtrue "$BH/ata_done/st.json" '.started == true and .timeout == false and .limit_s == 300'
+check "bash half: ATA self-test: started once, polled with -c" test "$(calls ata_done)" = "short_selftest progress progress progress "
+selftest_case ata_never_done 'ssd' 0 20 249
+check "bash half: ATA self-test that never ends: the wait stops at its limit" jqtrue "$BH/ata_never_done/st.json" '.started == true and .timeout == true and .seconds >= 300'
+selftest_case ata_refused 'ssd' 4 0 0
+check "bash half: smartctl -t short refused (status 4): not started, says why" jqtrue "$BH/ata_refused/st.json" '.started == false and (.why_not | startswith("smartctl could not start it (exit status 4"))'
+selftest_case ata_no_selftest 'ssd | .ata_smart_data.capabilities.self_tests_supported = false' 0 0 0
+check "bash half: a drive that says it has no self-test: none started" jqtrue "$BH/ata_no_selftest/st.json" '.started == false and .unsupported == true'
+check "bash half: a drive that says it has no self-test: smartctl not asked" test -z "$(calls ata_no_selftest)"
+selftest_case ata_field_missing 'ssd | del(.ata_smart_data.capabilities)' 0 0 0
+check "bash half: a record without the self-test field: the test is tried" jqtrue "$BH/ata_field_missing/st.json" '.started == true'
+selftest_case ata_already_running 'ssd | .ata_smart_data.self_test.status = {value: 249, string: "in progress"}' 0 0 249 0
+check "bash half: a self-test already running: waited for, none started" jqtrue "$BH/ata_already_running/st.json" '.already_running == true and .started == true'
+check "bash half: a self-test already running: no -t short sent" test "$(calls ata_already_running)" = "progress progress "
+selftest_case nvme_done 'nvme' 0 0 30 80 0
+check "bash half: NVMe self-test 30 %, 80 % done, then done" jqtrue "$BH/nvme_done/st.json" '.started == true and .timeout == false and .limit_s == 300'
+check "bash half: NVMe self-test: polled with -l selftest" test "$(calls nvme_done)" = "short_selftest selftest_log selftest_log selftest_log "
+selftest_case sas 'sas' 0 0 0
+check "bash half: SAS: no self-test, smartctl not asked" test -z "$(calls sas)"
+selftest_case no_smart 'usb_nosmart' 0 0 0
+check "bash half: no SMART data: no self-test" jqtrue "$BH/no_smart/st.json" '.started == false and (.why_not | startswith("no SMART data came through"))'
+
+# sudo: a refusal stops the check, a warning does not
+sudo_case() { # sudo_case NAME RC MESSAGE: as_root through a stand-in sudo that prints MESSAGE and ends with RC
+	local name=$1
+	# the stand-in's own text: its variables expand when it runs, not here
+	# shellcheck disable=SC2016
+	printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$FAKE_SUDO_MSG" >&2' 'exit "$FAKE_SUDO_RC"' >"$BH/fake_sudo"
+	chmod +x "$BH/fake_sudo"
+	# (the sourced drive_check reads these variables and calls these stand-ins; shellcheck cannot see into it)
+	# shellcheck disable=SC2034,SC2329
+	(
+		# shellcheck disable=SC1090
+		source "$DC"
+		timeout() { shift 4 && "$@"; } # stand-in: drops --foreground -k 5 SECONDS
+		export FAKE_SUDO_RC=$2 FAKE_SUDO_MSG=$3
+		RAISE=("$BH/fake_sudo" -n)
+		CMDLOG=$BH/sudo_$name.log
+		ERRF=$BH/sudo_$name.err
+		as_root 30 /bin/true
+		echo "as_root returned $?"
+	) >"$BH/sudo_$name.out" 2>&1
+	echo "$?" >"$BH/sudo_$name.rc"
+}
+sudo_case password 1 "sudo: a password is required"
+check "bash half: sudo wants a password: the check stops (exit 3)" test "$(cat "$BH/sudo_password.rc")" = 3
+check "bash half: sudo wants a password: one line says so" has "$BH/sudo_password.out" '^drive_check: sudo did not run true: sudo: a password is required\.'
+sudo_case not_allowed 1 "Sorry, user tester is not allowed to execute /bin/true as root on laptop."
+check "bash half: sudo not allowed: the check stops (exit 3)" test "$(cat "$BH/sudo_not_allowed.rc")" = 3
+sudo_case warning 4 "sudo: unable to resolve host laptop: Name or service not known"
+check "bash half: a sudo warning with status 4: the check goes on" has "$BH/sudo_warning.out" '^as_root returned 4$'
+
+# the evidence record of a whole run: write_evidence on stand-in files (the two SMART reads of a 480 GB drive behind
+# the USB adapter) and the options a user gave, then judged as drive_check judges it at the end of a check
+EV=$BH/evidence
+mkdir -p "$EV"
+jq -n "$FIX ev(ssd) | .smart_first" >"$EV/smart_first.json"
+jq -n "$FIX ev(ssd) | .smart" >"$EV/smart_last.json"
+# (the sourced drive_check reads these variables; shellcheck cannot see into it)
+# shellcheck disable=SC2034
+(
+	# shellcheck disable=SC1090
+	source "$DC"
+	REC=$EV
+	HOST=$(jq -nc "$FIX ev(ssd) | .host")
+	READS=$(jq -nc "$FIX ev(ssd) | .reads")
+	ST_JSON=$(jq -nc "$FIX ev(ssd) | .selftest")
+	DEV=/dev/sdX WANT_SERIAL=TESTSM883A0001 WANT_MODEL=MZ7KH480 SIZE_GB=3840 SMART_TYPE='' READ_SKIPPED=''
+	write_evidence '{"smart_first": 2.1, "read": 2.0, "selftest": 125.4, "smart_last": 2.2, "total": 131.9}'
+) >"$EV/out.txt" 2>&1
+check "bash half: the evidence record holds the serial, model and size given" jqtrue "$EV/evidence.json" \
+	'.mode == "device" and .expect == {serial: "TESTSM883A0001", model: "MZ7KH480", size_gb: 3840}'
+check "bash half: the evidence record holds both SMART reads, the reads and the self-test" jqtrue "$EV/evidence.json" \
+	'(.smart_first.ata_smart_self_test_log.extended.count == 0) and (.smart.ata_smart_self_test_log.extended.count == 1)
+	 and (.reads | length) == 3 and .selftest.started == true and .smart_last_failed == false'
+bash "$DC" --from-json "$EV/evidence.json" >"$EV/judged.txt" 2>&1
+check "bash half: that record of a 480 GB drive given --size-gb 3840 is a REJECT" test "$?" = 2
+check "bash half: that REJECT is for the size" has "$EV/judged.txt" '^  REJECT       capacity: the drive reports 480,103,981,056 bytes \(480\.1 GB\), below the 3840 GB you gave\.'
+
+# ================================================================ 3. static: nothing but reads reaches a drive
+# the bash part of drive_check, without the jq program (that is text, not commands) and without comment lines
+sed '/^read -r -d .. JQ_LIB <<.JQ.$/,/^JQ$/d' "$DC" | grep -vE '^[[:space:]]*#' >"$ROOT/code.sh"
+opts=$(sed -n '/^# BEGIN smartctl commands/,/^# END smartctl commands/p' "$DC" | grep -oE 'opt=\([^)]*\)' | sort | tr '\n' ' ')
+check "static: the smartctl queries are exactly -c, -l selftest, -t short, -x (found: $opts)" \
+	test "$opts" = "opt=(-c) opt=(-l selftest) opt=(-t short) opt=(-x) "
+# the patterns below name drive_check's own variables literally, so they stay in single quotes
+# shellcheck disable=SC2016
+check "static: smartctl is named in two command lines only (the audited one and --version)" \
+	test "$(grep -cE '"\$SMARTCTL"' "$ROOT/code.sh")" = 2
+# shellcheck disable=SC2016
+check "static: the one smartctl line that reaches a drive is the audited one, unchanged" \
+	test "$(grep -E '"\$SMARTCTL" --json' "$ROOT/code.sh" | sed 's/^[[:space:]]*//')" = 'as_root 90 "$SMARTCTL" --json=c "${opt[@]}" "${DTYPE_ARGS[@]}" "$DEV" >"$2"'
+# shellcheck disable=SC2016
+check "static: the other smartctl line is the --version probe" has "$ROOT/code.sh" 'as_root 30 "\$SMARTCTL" --version >/dev/null'
+dd_lines() { grep -E '(^|[[:space:];&|(])dd[[:space:]]+[a-z]+=' "$ROOT/code.sh"; }
+every_dd_reads() { # every dd command line writes into /dev/null and names no other output
+	local line rest
+	while IFS= read -r line; do
+		[[ $line == *" of=/dev/null "* || $line == *" of=/dev/null" ]] || return 1
+		rest=${line//of=\/dev\/null/}
+		[[ $rest != *"of="* && $rest != *"oflag="* && $rest != *"conv="* && $rest != *"seek="* ]] || return 1
+	done < <(dd_lines)
+}
+check "static: dd is run in one place" test "$(dd_lines | wc -l | tr -d ' ')" = 1
+check "static: every dd writes into /dev/null and nowhere else" every_dd_reads
+check "static: sudo is run as a command in one place, RAISE=(sudo -n)" \
+	test "$(grep -cE '(^|[;&|(]|\$\()[[:space:]]*sudo[[:space:]]' "$ROOT/code.sh")" = 1
+check "static: that place is RAISE=(sudo -n)" has "$ROOT/code.sh" '^[[:space:]]*RAISE=\(sudo -n\)$'
+check "static: no tool that writes to drives is named" \
+	lacks "$ROOT/code.sh" '(^|[[:space:];&|(])(wipefs|mkfs|blkdiscard|hdparm|sdparm|sg_[a-z_]+|fio|parted|sgdisk|gdisk|fdisk|sfdisk|shred|blockdev|dmsetup|cryptsetup|nvme[[:space:]]+(format|sanitize|write|dsm|security|fw-|set-feature|create-ns|delete-ns|attach-ns|detach-ns|admin-passthru|io-passthru|reset|subsystem-reset))'
+# shellcheck disable=SC2016
+check "static: nothing is redirected onto a device" lacks "$ROOT/code.sh" '>[[:space:]]*"?(/dev/(sd|nvme|hd|vd)|\$DEV)'
+check "static: --type takes only the read-only device types" \
+	has "$ROOT/code.sh" '^TYPE_ALLOWED="sat sat,12 sat,16 sat,auto scsi nvme auto usbjmicron usbprolific usbsunplus sntjmicron sntasmedia sntrealtek"$'
+
+# ---------------------------------------------------------------- real records (optional)
+if [ -n "$REAL_DIR" ]; then
+	for f in "$REAL_DIR"/*.json; do
+		[ -e "$f" ] || continue
+		name=real_$(basename "$f" .json)
+		cp "$f" "$ROOT/$name.json"
+		judge "$name"
+		check "$name: a verdict (exit 0, 1 or 2)" test "$RC" -le 2
+		for key in model_name serial_number firmware_version; do
+			want=$(jq -r --arg k "$key" '(if has("drive_check") then .smart else . end)[$k] // empty' "$f")
+			[ -n "$want" ] && check "$name: shows its $key $want" grep -qF -- "$want" "$OUT"
+		done
+	done
+fi
+
+# ---------------------------------------------------------------- summary
+printf 'SUMMARY: %d passed, %d failed\n' "$PASS" "$FAIL"
+if [ "$FAIL" = 0 ] && [ -z "${DRIVE_CHECK_TEST_KEEP:-}" ]; then
+	rm -rf "$ROOT"
+	exit 0
+fi
+printf 'scratch kept for inspection: %s\n' "$ROOT"
+[ "$FAIL" = 0 ]

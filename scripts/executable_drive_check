@@ -1,0 +1,1272 @@
+#!/usr/bin/env bash
+# drive_check: who a drive is, how healthy it is, and one verdict at the end: ACCEPT, LOOK CLOSER or REJECT.
+#
+#   drive_check                    list the drives (from lsblk; no drive is asked anything), USB ones first
+#   drive_check DEVICE [OPTIONS]   check one drive, for example: drive_check /dev/sdd --serial S4ABC123 --size-gb 3840
+#   drive_check --from-json FILE [--serial S] [--model M] [--size-gb N]
+#                                  judge a saved record again: smartctl's --json output, or the
+#                                  evidence.json of a record folder; nothing is sent to any drive
+# OPTIONS
+#   --serial S     the serial on the label: if the drive reports another one, the verdict is REJECT
+#   --model M      the model on the label: if the drive's model does not contain it, the verdict is REJECT
+#   --size-gb N    the size on the label in gigabytes (10^9 bytes), at most 1000000: a drive reporting less
+#                  is a REJECT, one reporting more than 1.2 times as much a LOOK CLOSER
+#   --no-selftest  skip the drive's short self-test
+#   --no-read      skip the read sample
+#   --type TYPE    smartctl's -d TYPE, for a USB adapter it does not recognise; only these read-only types:
+#                  sat sat,12 sat,16 sat,auto scsi nvme auto usbjmicron usbprolific usbsunplus
+#                  sntjmicron sntasmedia sntrealtek
+#   --read-mib N   MiB read at each of the three places (default 256, at most 4096)
+#   --out DIR      where the record folder goes (default ~/drive_checks); never on the drive under test
+#                  (that check cannot see a folder on ZFS, on a btrfs over several drives, or where df or lsblk fails)
+#
+# With DEVICE: `smartctl --json -x` (if a USB adapter passes no SMART data, once more with -d sat, the
+# standard SCSI-to-ATA pass-through), direct reads of N MiB at the start, the middle and the end, the
+# drive's own short self-test started and waited for, `smartctl --json -x` again, then the report and the
+# verdict with each reason and what it means. The record folder DIR/DATE_TIME_MODEL_SERIAL holds
+# smartctl's JSON from before and after, evidence.json (what the verdict is made from), commands.log
+# (every command sent, its exit status and its error output) and report.txt.
+#
+# Nothing is written to the drive. The only commands sent to it are smartctl -x, -c, -l selftest and
+# -t short (the list between BEGIN and END below; drive_check_test checks it) and dd reads into
+# /dev/null. It runs as the user and raises only smartctl and dd, each with sudo -n.
+# Tools: smartctl 7.x, jq, lsblk, dd, df, timeout and the rest of coreutils; bash 5.
+# Exit: 0 ACCEPT, 1 LOOK CLOSER, 2 REJECT, 3 the check could not run (a tool is missing, sudo refuses,
+#       no such drive or file, a file that is not one record), 64 bad usage.
+set -uo pipefail
+# C locale for every tool, dd's summary line included, whichever of these sudo passes on
+export LC_ALL=C LANG=C
+
+# the smartctl device types --type accepts: the read-only ones; the others (jmb39x, jms56x, usbcypress with
+# a code, ...) can write to the drive or upset its adapter (smartctl(8), -d)
+TYPE_ALLOWED="sat sat,12 sat,16 sat,auto scsi nvme auto usbjmicron usbprolific usbsunplus sntjmicron sntasmedia sntrealtek"
+DEV_ARG='' FROM_JSON='' WANT_SERIAL='' WANT_MODEL='' SIZE_GB='' SMART_TYPE='' READ_MIB=256 DO_SELFTEST=1 DO_READ=1
+OUT_ROOT=${HOME}/drive_checks
+DEV='' NAME='' REC='' HOST='null' CMDLOG=/dev/null ERRF=/dev/null SMARTCTL='' READS=null READ_SKIPPED='' ST_JSON=null
+RAISE=()
+DTYPE_ARGS=()
+
+# ---------------------------------------------------------------- the judgment (jq, pure: evidence in, report out)
+# Sources of meaning: smartctl(8) of smartmontools 7.5 (exit status bits, -d types, -t), its source files
+# ataprint.cpp, nvmeprint.cpp and scsiprint.cpp (the JSON keys and how smartctl derives them), its drivedb.h
+# (the "DEFAULT" names of attributes on drives it does not know, and notes on single drives), the ATA ACS
+# Device Statistics and the NVMe SMART / Health log as smartctl names them. Thresholds of this script's own
+# are marked MY CHOICE where they are set.
+read -r -d '' JQ_LIB <<'JQ'
+# ---- formatting
+def num: if type == "number" then . else null end;
+# a number the rules may judge: whole, within [lo, hi]
+def ok_num($lo; $hi): type == "number" and . == floor and . >= $lo and . <= $hi;
+def commas:
+  if type != "number" then "missing"
+  else (if . < 0 then "-" else "" end) as $sign
+    | ((if . < 0 then -. else . end) | floor | tostring) as $d
+    | $sign + ([range($d | length; 0; -3)] | reverse | map($d[([. - 3, 0] | max):.]) | join(","))
+  end;
+def fixed($n):
+  if type != "number" then "missing"
+  else (. * pow(10; $n) | round) as $i
+    | ($i | tostring) as $s
+    | if $n == 0 then $s
+      else (if ($s | length) <= $n then (("0" * ($n + 1 - ($s | length))) // "") + $s else $s end) as $t
+        | $t[0:(($t | length) - $n)] + "." + $t[(($t | length) - $n):]
+      end
+  end;
+# decimal units as drive labels use them; the digits beyond those shown are dropped, not rounded, as in
+# smartctl's own bracketed figures (4,893,555 NVMe data units = 2.5055 TB, which smartctl shows as 2.50 TB)
+def dec_bytes:
+  def cut($n): (. * pow(10; $n) | floor) / pow(10; $n) | fixed($n);
+  if type != "number" then "missing"
+  elif . >= 1e12 then "\(. / 1e12 | cut(2)) TB"
+  elif . >= 1e9 then "\(. / 1e9 | cut(1)) GB"
+  elif . >= 1e6 then "\(. / 1e6 | cut(1)) MB"
+  else "\(commas) bytes" end;
+def hours_text: if type != "number" then (if . == null then "missing" else tojson end) else "\(commas) hours (\(. / 8766 | fixed(1)) years)" end;
+def secs_text:
+  if type != "number" then "missing"
+  elif . < 10 then "\(fixed(2)) s"
+  elif . < 90 then "\(fixed(1)) s"
+  else "\(. / 60 | floor) min \((. - ((. / 60 | floor) * 60)) | floor) s" end;
+def pad($w): tostring | . + ((" " * ([$w - length, 0] | max)) // "");
+def hexw($w):
+  if type != "number" then "?"
+  else [recurse(if . >= 16 then (. / 16 | floor) else empty end) | . % 16] | reverse
+    | map("0123456789abcdef"[.:(. + 1)]) | join("")
+    | (("0" * ([$w - length, 0] | max)) // "") + .
+  end;
+# control characters from a record (a line break in a model name, a terminal code) are shown as "?"
+def clean: if type == "string" then gsub("[\\x00-\\x1f\\x7f]"; "?") else . end;
+def text: if . == null or . == "" then "missing" elif type == "string" then . else tojson end;
+def row($label; $value): "  " + ($label | pad(24)) + ($value | text);
+def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+def shown: if type == "number" then commas elif . == null then "missing" else tojson end;
+
+# ---- reading smartctl's JSON
+def kind($s): ($s.device.protocol // "") as $p
+  | if $p == "NVMe" then "nvme" elif $p == "ATA" then "ata" elif $p == "SCSI" then "scsi" else "none" end;
+def attrs($s): ($s.ata_smart_attributes.table // []) | if type == "array" then map(select(type == "object")) else [] end;
+def attr($s; $id): first(attrs($s)[] | select(.id == $id)) // null;
+def devstat($s; $page; $off):
+  first(($s.ata_device_statistics.pages // [])[]? | select(type == "object" and .number == $page) | (.table // [])[]?
+    | select(type == "object" and .offset == $off and (.flags.valid // false) and ((.value | type) == "number"))) // null;
+# Device Statistics entries this script reads whose value is no whole number of 0 or more
+def devstat_bad($s):
+  [($s.ata_device_statistics.pages // [])[]? | select(type == "object") | .number as $n
+    | select([1, 3, 4, 6, 7] | index($n)) | (.table // [])[]? | select(type == "object" and (.flags.valid // false))
+    | select((.value | ok_num(0; 1e15)) | not)];
+# the count smartctl prints first in an attribute's raw value ("32 (Min/Max 18/40)" gives 32); null if it is no number
+def raw_count: [(.raw.string // "") | strings | capture("^(?<n>[0-9]+)( |$)") | .n | tonumber] | .[0];
+def in_db($s): $s.in_smartctl_database == true;
+# Attribute $id when it carries smartctl's default name for that id (drivedb.h, "DEFAULT"), or a name
+# matching $re on a drive in smartctl's database. On a drive it does not know, smartctl falls back to
+# default names, which can be wrong for that maker; then only the default name is trusted.
+def known_attr($s; $id; $default; $re):
+  attr($s; $id) as $a
+  | if $a == null then null
+    elif $a.name == $default then $a
+    elif in_db($s) and (($a.name // "") | tostring | test($re)) then $a
+    else null end;
+def missing: {v: null, src: null};
+def from_attr($s; $a):
+  if $a == null or ($a | raw_count) == null then null
+  else {v: ($a | raw_count), src: "attribute \($a.id) \($a.name)\(if in_db($s) then "" else ", a default name: the drive is not in smartctl's database" end)"} end;
+def from_devstat($d): if $d == null then null else {v: $d.value, src: "Device Statistics: \($d.name)"} end;
+# Both sources read: when the Device Statistics and the attribute disagree, the larger is judged and both are shown
+def both($d; $a):
+  if $d != null and $a != null then
+    (if $d.v == $a.v then $d
+     else {v: ([$d.v, $a.v] | max), src: "\($d.src) = \($d.v | commas); \($a.src) = \($a.v | commas); the larger is judged"} end)
+  else ($d // $a // missing) end;
+def has_smart($s; $k):
+  if $k == "nvme" then ($s.nvme_smart_health_information_log | type) == "object"
+  elif $k == "ata" then (attrs($s) | length) > 0
+  elif $k == "scsi" then ($s.smart_support.available == true) and ($s.smart_status != null)
+  else false end;
+def health($s): ($s.nvme_smart_health_information_log // {}) | if type == "object" then . else {} end;
+# ATA counters: the standard Device Statistics (page 3 is for hard disks) and the attribute
+def realloc($s): both(from_devstat(devstat($s; 3; 32)); from_attr($s; known_attr($s; 5; "Reallocated_Sector_Ct"; "Realloc|Retired")));
+def pending($s): both(from_devstat(devstat($s; 3; 56)); from_attr($s; known_attr($s; 197; "Current_Pending_Sector"; "Pending")));
+def offline_unc($s): from_attr($s; known_attr($s; 198; "Offline_Uncorrectable"; "Uncorrect")) // missing;
+def reported_unc($s): both(from_devstat(devstat($s; 4; 8)); from_attr($s; known_attr($s; 187; "Reported_Uncorrect"; "Uncorrect")));
+def crc($s): both(from_devstat(devstat($s; 6; 24)); from_attr($s; known_attr($s; 199; "UDMA_CRC_Error_Count"; "CRC")));
+def end_to_end($s): from_attr($s; known_attr($s; 184; "End-to-End_Error"; "End-to-End")) // missing;
+# failed program and erase operations, bad blocks found in use, reserve blocks used: on a drive in smartctl's
+# database by the maker's names; elsewhere only under the default names 179, 181, 182 and 183 (drivedb.h)
+def flash_faults($s):
+  [attrs($s)[]
+    | select((in_db($s) and ((.name // "") | tostring | test("^(Program_Fail|Erase_Fail|Runtime_Bad_Block|Used_Rsvd_Blk)")))
+      or ([.id, .name] | IN([179, "Used_Rsvd_Blk_Cnt_Tot"], [181, "Program_Fail_Cnt_Total"], [182, "Erase_Fail_Count_Total"], [183, "Runtime_Bad_Block"])))
+    | select((raw_count // 0) > 0)];
+# unsafe shutdowns: the NVMe count, or an attribute whose drivedb.h name says so on a drive in the database
+def unsafe($s; $k):
+  if $k == "nvme" then health($s).unsafe_shutdowns as $u
+    | if $u == null then missing else {v: $u, src: "NVMe health log: Unsafe Shutdowns"} end
+  elif $k == "ata" and in_db($s) then
+    from_attr($s; first(attrs($s)[] | select((.name // "") | tostring | test("^(Unsafe_Shutdown_Count|Unexpect_Power_Loss_Ct)$"))) // null) // missing
+  else missing end;
+# Life used in percent. For ATA, smartctl's own "endurance_used" is the Device Statistics value when the
+# drive has one, otherwise smartctl's guess from the normalized value of a Wear_Leveling* or
+# SSD_Life_Left* attribute (ataprint.cpp: "In many cases, the normalized value starts at 100"), so the
+# Device Statistics value is read directly, the guess is named as a guess, and a guess from a value above
+# 100 (which cannot have started at 100) is not used. When the Device Statistics value and 100 minus that
+# attribute's normalized value disagree, the larger is judged and both are shown.
+def wear($s; $k):
+  if $k == "nvme" then health($s).percentage_used as $p
+    | if $p == null then missing else {v: $p, src: "NVMe health log: Percentage Used"} end
+  elif $k == "scsi" then $s.scsi_percentage_used_endurance_indicator as $p
+    | if $p == null then missing else {v: $p, src: "SCSI SSD log page: Percentage used endurance indicator"} end
+  elif $k == "ata" then devstat($s; 7; 8) as $d
+    | (last(attrs($s)[] | select((.id | num) != null and .id >= 100 and ((.name // "") | tostring | test("^(SSD_Life_Left|Wear_Leveling)")))) // null) as $a
+    | if $d != null then
+        both(from_devstat($d); if $a != null and ($a.value | ok_num(0; 100)) then {v: (100 - $a.value), src: "100 minus the normalized value \($a.value) of attribute \($a.id) \($a.name)"} else null end)
+      elif $s.endurance_used.current_percent != null then
+          if $a != null and (($a.value | num) // 0) > 100 then
+            {v: null, src: null, raw: "not usable: smartctl takes 100 minus the normalized value of attribute \($a.id) \($a.name) and assumes it starts at 100, but that value is \($a.value)"}
+          else {v: $s.endurance_used.current_percent, guess: true,
+                src: "smartctl's estimate: 100 minus the normalized value\(if $a != null then " \($a.value) of attribute \($a.id) \($a.name)" else "" end), which it assumes starts at 100"} end
+      else missing end
+  else missing end;
+def unit_bytes:
+  if test("_32MiB$") then 33554432 elif test("_GiB$") then 1073741824
+  elif test("_MiB$") then 1048576 elif test("_TiB$") then 1099511627776 else null end;
+# Data written or read, in bytes, only where the unit is known: Device Statistics count logical sectors,
+# an NVMe data unit is 1000 units of 512 bytes, an attribute counts in bytes only when its name (on a
+# drive in smartctl's database) ends in a unit. Total_LBAs_Written's unit is the maker's: not converted.
+def amount($s; $k; $dir):
+  ($dir == "written") as $w
+  | if $k == "nvme" then (health($s)[if $w then "data_units_written" else "data_units_read" end] | num) as $u
+      | if $u == null then missing else {v: ($u * 512000), src: "NVMe health log: \($u | commas) data units of 512,000 bytes"} end
+    elif $k == "ata" then devstat($s; 1; if $w then 24 else 40 end) as $d | ($s.logical_block_size | num) as $b
+      | if $d != null and $b != null then {v: ($d.value * $b), src: "Device Statistics: \($d.value | commas) logical sectors of \($b) bytes"}
+        else (if in_db($s) then (first(attrs($s)[] | select(((.name // "") | tostring) as $n | ($n | test(if $w then "Write" else "Read" end)) and ($n | test("NAND") | not) and (($n | unit_bytes) != null))) // null) else null end) as $a
+          | if $a != null and ($a | raw_count) != null then {v: (($a | raw_count) * ($a.name | unit_bytes)), src: "attribute \($a.id) \($a.name): \($a | raw_count | commas) units of the size its name gives"}
+            else attr($s; if $w then 241 else 242 end) as $r
+              | if $r != null and ($r | raw_count) != null then {v: null, src: null, raw: "not known in bytes: attribute \($r.id) \($r.name) counts \($r | raw_count | commas) in a unit its maker chooses"}
+                else missing end
+            end
+        end
+    elif $k == "scsi" then ($s.scsi_error_counter_log[if $w then "write" else "read" end].gigabytes_processed // null) as $g
+      | if ($g | strings | tonumber? // null) == null then missing else {v: (($g | tonumber) * 1e9), src: "SCSI error counter log: \($g) gigabytes (10^9 bytes) processed"} end
+    else missing end;
+def temps($s):
+  {now: $s.temperature.current, life_max: ($s.temperature.lifetime_max | num),
+   limit: (($s.temperature.op_limit_max // $s.nvme_composite_temperature_threshold.warning // null) | num)};
+# The self-test log, newest first. Failed: ATA status 3 to 8 (ataprint.cpp counts these as errors),
+# NVMe result 5 to 7, SCSI result 3 to 7 (scsiprint.cpp flags these). An entry without a numeric status
+# is neither passed nor failed: unknown.
+def selftests($s; $k):
+  if $k == "ata" then
+    [(($s.ata_smart_self_test_log.extended // $s.ata_smart_self_test_log.standard // {}) | if type == "object" then (.table // []) else [] end)[]?
+      | select(type == "object")
+      | (.status.value | num) as $v | (if $v == null then null else (($v / 16) | floor) end) as $c
+      | {type: (.type.string // "unknown"), text: (.status.string // "no status"), hours: (.lifetime_hours | num),
+         unknown: ($c == null), failed: ($c != null and $c >= 3 and $c <= 8), passed: ($c == 0), running: ($c == 15),
+         extended: ((.type.string // "") | tostring | test("Extended"))}]
+  elif $k == "nvme" then
+    [($s.nvme_self_test_log | if type == "object" then (.table // []) else [] end)[]? | select(type == "object")
+      | (.self_test_result.value | num) as $r
+      | {type: (.self_test_code.string // "unknown"), text: (.self_test_result.string // "no status"), hours: (.power_on_hours | num),
+         unknown: ($r == null), failed: ($r == 5 or $r == 6 or $r == 7), passed: ($r == 0), running: false,
+         extended: ((.self_test_code.string // "") == "Extended")}]
+  elif $k == "scsi" then
+    [range(0; 20) as $i | $s["scsi_self_test_\($i)"] | select(type == "object") | (.result.value | num) as $r
+      | {type: (.code.string // "unknown"), text: (.result.string // "no status"), hours: (.power_on_time.hours | num),
+         unknown: ($r == null), failed: ($r != null and $r >= 3 and $r <= 7), passed: ($r == 0), running: ($r == 15),
+         extended: ((.code.string // "") | tostring | test("[Ll]ong|[Ee]xtended"))}]
+  else [] end;
+# a log is "ok" when smartctl wrote its count, "unreadable" when the log is there without a count (smartctl
+# returns before it sets the count when the log index is invalid: ataprint.cpp), "absent" when it is not there
+def log_state($l): if $l == null then "absent" elif ($l | type) != "object" then "unreadable" elif ($l.count | ok_num(0; 1e12)) then "ok" else "unreadable" end;
+def ata_errlog($s): ($s.ata_smart_error_log.extended // $s.ata_smart_error_log.summary // null);
+def ata_stlog($s): ($s.ata_smart_self_test_log.extended // $s.ata_smart_self_test_log.standard // null);
+def ata_errors($s): ata_errlog($s) as $l
+  | if log_state($l) != "ok" then null else {count: $l.count, newest: (($l.table // [])[0]? // null)} end;
+def nvme_stlog_state($s):
+  if ($s.nvme_self_test_log | type) == "object" then "ok"
+  elif $s.nvme_optional_admin_commands.self_test == false then "unsupported"
+  else "absent" end;
+# the read's self-test log came through (an NVMe drive that offers no self-test has none to read; a SCSI
+# log has no count to tell)
+def stlog_readable($s): kind($s) as $k
+  | if $k == "ata" then log_state(ata_stlog($s)) == "ok" elif $k == "nvme" then nvme_stlog_state($s) != "absent" else $k == "scsi" end;
+def status($s):
+  {passed: (if ($s.smart_status.passed | type) == "boolean" then $s.smart_status.passed else null end),
+   by_attributes: (any(($s.smartctl.messages // [])[]?; (.string // "") | tostring | test("based on an Attribute check")))};
+# smartctl(8), EXIT STATUS, word for word
+def bit_text: [
+  "Command line did not parse.",
+  "Device open failed, device did not return an IDENTIFY DEVICE structure, or device is in a low-power mode.",
+  "Some SMART or other ATA command to the disk failed, or there was a checksum error in a SMART data structure.",
+  "SMART status check returned \"DISK FAILING\".",
+  "We found prefail Attributes <= threshold.",
+  "SMART status check returned \"DISK OK\" but we found that some (usage or prefail) Attributes have been <= threshold at some time in the past.",
+  "The device error log contains records of errors.",
+  "The device self-test log contains records of errors. [ATA only] Failed self-tests outdated by a newer successful extended self-test are ignored."];
+def bits_of: (num // 0) as $x | [range(0; 8) | select((($x / pow(2; .)) | floor) % 2 == 1)];
+# NVMe critical warning bits as nvmeprint.cpp names them
+def cw_text: ["the available spare has fallen below its threshold", "the temperature is above or below a threshold",
+  "NVM subsystem reliability has been degraded", "the media has been placed in read-only mode",
+  "the volatile memory backup device has failed", "the persistent memory region has become read-only or unreliable"];
+def selftest_state($s): kind($s) as $k
+  | if $k == "ata" then ($s.ata_smart_data.self_test.status.value | num) as $v
+      | if $v == null then "unknown" elif (($v / 16) | floor) == 15 then "running \(($v % 16) * 10)" else "done" end
+    elif $k == "nvme" then ($s.nvme_self_test_log.current_self_test_operation.value | num) as $o
+      | if $o == null then "unknown" elif $o == 0 then "done"
+        else "running \(100 - (($s.nvme_self_test_log.current_self_test_completion_percent | num) // 0))" end
+    else "unknown" end;
+# the record shows that the drive has no self-test (the field says so; a missing field shows nothing)
+def selftest_absent_shown($s; $k):
+  if $k == "ata" then $s.ata_smart_data.capabilities.self_tests_supported == false
+  elif $k == "nvme" then $s.nvme_optional_admin_commands.self_test == false
+  else false end;
+
+# ---- identity
+def via_usb($e): ($e.host.lsblk.tran // "") == "usb";
+# ATA and NVMe identity comes from the drive; a SCSI identity behind USB is the adapter's own answer
+def from_drive($e): kind($e.smart) as $k | ($k == "ata" or $k == "nvme" or ($k == "scsi" and (via_usb($e) | not)));
+def norm: tostring | ascii_upcase | gsub("[^A-Z0-9]"; "");
+def model_of($e):
+  ($e.smart // null) as $s
+  | (if kind($s) == "scsi" then ($s.scsi_model_name // ([$s.scsi_vendor, $s.scsi_product] | map(select(. != null)) | join(" ")))
+     else ($s.model_name // "") end | tostring | trim) as $v
+  | if $v != "" then {v: $v, drive: from_drive($e)}
+    elif (($e.host.lsblk.model // "") | tostring | trim) != "" then {v: ($e.host.lsblk.model | tostring | trim), drive: false}
+    else {v: null, drive: false} end;
+def serial_of($e):
+  (($e.smart.serial_number // "") | tostring | trim) as $v
+  | if ($v | norm) != "" then {v: $v, drive: from_drive($e)}
+    elif (($e.host.lsblk.serial // "") | tostring | norm) != "" then {v: ($e.host.lsblk.serial | tostring | trim), drive: false}
+    else {v: null, drive: false} end;
+def kernel_size($e): ($e.host.lsblk.size // null) | if type == "string" then (tonumber? // null) elif type == "number" then . else null end;
+def drive_size($s): ($s.user_capacity.bytes // $s.nvme_total_capacity // null);
+def ours_hour($h; $p; $k):
+  if ($h | num) == null or ($p | num) == null then false
+  elif $k == "ata" then ($h == ($p % 65536)) or ($h == (($p + 1) % 65536))
+  else ($h == $p) or ($h == $p + 1) end;
+# The newest self-test log entry is the short test this check ran: the first read's log came through and the
+# log changed during the check (a new entry; an older test of the same hour does not count), the entry is a
+# finished short test, and its power-on hour is the check's (ATA logs hours in 16 bits). Whether it PASSED is
+# judged separately.
+def ours($e):
+  ($e.selftest // null) as $run | kind($e.smart) as $k
+  | selftests($e.smart; $k) as $tl | selftests($e.smart_first; kind($e.smart_first)) as $tf
+  | (($run.started // false) == true) and stlog_readable($e.smart_first) and (($tl | length) > 0) and ($tl != $tf)
+    and ($tl[0].type | tostring | test("Short|short")) and ($tl[0].running | not)
+    and ours_hour($tl[0].hours; $run.poh_start; $k);
+# the self-test history: the first read's log when it came through (the drive's history before this check),
+# else the last read's whole log
+def history($e):
+  if stlog_readable($e.smart_first // null) then selftests($e.smart_first; kind($e.smart_first))
+  else selftests($e.smart; kind($e.smart)) end;
+
+# ---- the rules: each finding is {lvl: REJECT | LOOK | NOTE, tag, txt, why}
+def count_rule($mm; $label; $lvl; $tag; $why):
+  if ($mm.v | num) != null and $mm.v > 0 then {lvl: $lvl, tag: $tag, txt: "\($label): \($mm.v | commas) (\($mm.src))", why: $why} else empty end;
+# MY CHOICE: a value outside these limits (or not a whole number) cannot be judged: LOOK CLOSER
+def implausible($label; $v; $lo; $hi):
+  if $v == null then empty elif ($v | ok_num($lo; $hi)) then empty
+  else {lvl: "LOOK", tag: "implausible", txt: "\($label): \($v | tojson) is not a plausible value", why: "the record is damaged or the drive reports nonsense, so this value cannot be judged"} end;
+def plausibility($s; $k):
+  (["model_name", "serial_number", "firmware_version"][] as $key | $s[$key] as $v
+   | if $v != null and ($v | type) != "string" then {lvl: "LOOK", tag: "implausible", txt: "\($key): \($v | tojson) is not a plausible value", why: "smartctl writes it as text; the record is damaged"} else empty end),
+  implausible("rotation rate"; $s.rotation_rate; 0; 100000),
+  implausible("power-on hours"; $s.power_on_time.hours; 0; 1000000),
+  implausible("power cycles"; $s.power_cycle_count; 0; 1000000000),
+  implausible("temperature"; $s.temperature.current; -40; 150),
+  (if $k == "ata" then
+     (devstat_bad($s)[] | {lvl: "LOOK", tag: "implausible", txt: "Device Statistics, \(.name): \(.value | tojson) is not a plausible value", why: "the record is damaged or the drive reports nonsense, so this value cannot be judged"}),
+     implausible("wear"; wear($s; $k).v; 0; 255)
+   elif $k == "nvme" then health($s) as $h
+     | implausible("critical warning"; $h.critical_warning; 0; 255),
+       implausible("available spare"; $h.available_spare; 0; 100),
+       implausible("available spare threshold"; $h.available_spare_threshold; 0; 100),
+       implausible("percentage used"; $h.percentage_used; 0; 255),
+       implausible("media and data integrity errors"; $h.media_errors; 0; 1e15),
+       implausible("error log entries"; $h.num_err_log_entries; 0; 1e15),
+       implausible("unsafe shutdowns"; $h.unsafe_shutdowns; 0; 1e15),
+       implausible("minutes above the warning temperature"; $h.warning_temp_time; 0; 1e15),
+       implausible("minutes above the critical temperature"; $h.critical_comp_time; 0; 1e15)
+   elif $k == "scsi" then
+     implausible("grown defect list"; $s.scsi_grown_defect_list; 0; 1e15),
+     (["read", "write", "verify"][] as $d | implausible("\($d) uncorrected errors"; $s.scsi_error_counter_log[$d].total_uncorrected_errors; 0; 1e15)),
+     implausible("percentage used"; $s.scsi_percentage_used_endurance_indicator; 0; 255)
+   else empty end);
+def exit_present($s; $when):
+  if $s == null then empty
+  elif $s.smartctl.exit_status == null then {lvl: "LOOK", tag: "exit", txt: "smartctl's exit status is missing from the record\($when)", why: "whether smartctl met errors is unknown"}
+  else implausible("smartctl's exit status\($when)"; $s.smartctl.exit_status; 0; 255) end;
+def id_rules($e):
+  serial_of($e) as $sv | model_of($e) as $mv
+  | ($e.expect.serial // "") as $ws | ($e.expect.model // "") as $wm
+  | (if $ws == "" then {lvl: "NOTE", tag: "id", txt: "the label was not compared: no --serial was given", why: "give the serial printed on the label to check that this is that drive"}
+     elif $sv.v == null then {lvl: "LOOK", tag: "id", txt: "serial: you gave \($ws), but no serial could be read", why: "the drive's identity is not confirmed"}
+     elif ($sv.v | norm) == ($ws | norm) then
+       (if $sv.drive then empty
+        else {lvl: "LOOK", tag: "id", txt: "serial: \($sv.v) matches what you gave, but it is what the USB adapter reports, not the drive", why: "an adapter may report its own serial; the drive itself could not be asked"} end)
+     elif $sv.drive then {lvl: "REJECT", tag: "id", txt: "serial: the drive reports \($sv.v), you gave \($ws)", why: "this is not the drive you expected, or the label is not its own"}
+     else {lvl: "LOOK", tag: "id", txt: "serial: the USB adapter reports \($sv.v), you gave \($ws)", why: "an adapter may report its own serial; the drive's own serial could not be read through it"} end),
+    (if $wm == "" then empty
+     elif $mv.v == null then {lvl: "LOOK", tag: "id", txt: "model: you gave \($wm), but no model could be read", why: "the drive's identity is not confirmed"}
+     elif ($mv.v | norm | contains($wm | norm)) then
+       (if $mv.drive then empty
+        else {lvl: "LOOK", tag: "id", txt: "model: \($mv.v) contains what you gave, but it is what the USB adapter or the kernel reports, not the drive", why: "the drive itself could not be asked"} end)
+     elif $mv.drive then {lvl: "REJECT", tag: "id", txt: "model: the drive reports \($mv.v), you gave \($wm)", why: "this is not the model you expected, or the label is not its own"}
+     else {lvl: "LOOK", tag: "id", txt: "model: the USB adapter or the kernel reports \($mv.v), you gave \($wm)", why: "the drive's own model could not be read"} end);
+# capacity: MY CHOICE that a drive below 1 GB, or with no or no whole-number size, cannot be accepted;
+# --size-gb N: a drive that reports fewer than N x 10^9 bytes is a REJECT (an adapter's answer only a LOOK CLOSER);
+# MY CHOICE: more than 1.2 x N x 10^9 bytes is a LOOK CLOSER (a size typed in binary units still passes: a 3.84 TB
+# drive is 3,576 GiB; a label of a bigger model does not)
+def capacity_rules($e):
+  ($e.smart // null) as $s | drive_size($s) as $c | kernel_size($e) as $kz | ($e.expect.size_gb | num) as $want
+  | (($c | ok_num(1e9; 1e15)) and from_drive($e)) as $good
+  | ([$c, $kz] | map(select(ok_num(0; 1e15))) | min) as $seen
+  | (if $s == null or kind($s) == "none" then empty
+     elif $c == null then {lvl: "LOOK", tag: "capacity", txt: "capacity: the drive reports none\(if $kz != null then "; the computer sees \($kz | commas) bytes" else "" end)", why: "the drive's size is not confirmed"}
+     elif ($c | ok_num(1e9; 1e15)) | not then {lvl: "LOOK", tag: "capacity", txt: "capacity: \($c | tojson) bytes is not a plausible drive size", why: "the record is damaged or the drive reports nonsense; its size is not confirmed"}
+     else empty end),
+    (if $c != null and ($c | ok_num(0; 1e15)) and $kz != null and $c != $kz then {lvl: "LOOK", tag: "capacity", txt: "capacity: the drive reports \($c | commas) bytes, the computer sees \($kz | commas) bytes", why: "part of the drive is not reachable this way (an adapter's limit or a hidden area), and the read sample did not reach its real end"} else empty end),
+    (if $want == null then {lvl: "NOTE", tag: "size", txt: "the size was not compared with the label: no --size-gb was given", why: "give the size printed on the label, in GB, to check it"}
+     elif $good and $c < $want * 1e9 then {lvl: "REJECT", tag: "size", txt: "capacity: the drive reports \($c | commas) bytes (\($c | dec_bytes)), below the \($want) GB you gave", why: "this is not the size on the label: a smaller drive, or one whose capacity was cut"}
+     elif $good and $c > $want * 1.2e9 then {lvl: "LOOK", tag: "size", txt: "capacity: the drive reports \($c | commas) bytes (\($c | dec_bytes)), more than 1.2 times the \($want) GB you gave", why: "the size you gave does not fit this drive: a mistyped size, or a label of another drive"}
+     elif ($good | not) and $seen != null and $seen < $want * 1e9
+       then {lvl: "LOOK", tag: "size", txt: "capacity: \($seen | commas) bytes as \(if from_drive($e) then "the record" else "the USB adapter or the computer" end) reports it, below the \($want) GB you gave", why: "the size on the label is not confirmed"}
+     else empty end);
+def rules($e):
+  ($e.smart // null) as $s | ($e.smart_first // null) as $f | kind($s) as $k | has_smart($s; $k) as $hs
+  | (if $k == "nvme" then true elif ($s.rotation_rate | num) == null then null else $s.rotation_rate == 0 end) as $ssd
+  | wear($s; $k) as $w | selftests($s; $k) as $tl | ($e.selftest // null) as $run | ours($e) as $ours
+  | [
+    id_rules($e),
+    capacity_rules($e),
+    exit_present($s; ""), exit_present($f; " at the first read"),
+    (if $hs then plausibility($s; $k) else empty end),
+    (if $e.smart_last_failed == true then {lvl: "LOOK", tag: "lost", txt: "the SMART read at the end of the check failed", why: "the drive or its adapter stopped answering; the health shown is from the start of the check"} else empty end),
+    (if $hs then empty
+     else {lvl: "LOOK", tag: "nosmart", txt: "no SMART data came through\(if via_usb($e) then " this USB adapter\(if ($e.smart_type // "") != "" then " (smartctl -d \($e.smart_type) was tried too)" else "" end)" else "" end)", why: "the drive's health cannot be judged: only its identity and the read sample count"} end),
+    # MY CHOICE: a drive that does not say who it is cannot be accepted
+    (if $hs then
+       (if model_of($e).v == null then {lvl: "LOOK", tag: "identity", txt: "the drive reports no model", why: "a drive that does not say who it is cannot be matched with its label"} else empty end),
+       (if serial_of($e).v == null then {lvl: "LOOK", tag: "identity", txt: "the drive reports no usable serial", why: "a drive that does not say who it is cannot be matched with its label"} else empty end),
+       (if (($s.firmware_version // $s.scsi_revision // "") | tostring | trim) == "" then {lvl: "LOOK", tag: "identity", txt: "the drive reports no firmware version", why: "a drive that does not say who it is cannot be matched with its maker's records"} else empty end)
+     else empty end),
+    # the overall status of ATA and SCSI drives (for NVMe, the critical warning bits below)
+    (if $hs and ($k == "ata" or $k == "scsi") then status($s) as $st
+       | if $st.passed == false then {lvl: "REJECT", tag: "status", txt: "overall health: FAILED\(if $st.by_attributes then ", by smartctl's attribute check" else ", by the drive's own SMART status" end)\(if ($s.smart_status.scsi.ie_string // null) != null then " (\($s.smart_status.scsi.ie_string))" else "" end)", why: "the drive reports that it has failed or expects to fail soon"}
+         elif $st.passed == null then {lvl: "LOOK", tag: "status", txt: "overall health: not reported", why: "neither the drive's own status nor smartctl's attribute check came through"}
+         else empty end
+     else empty end),
+    # an attribute at or below its threshold now: REJECT (MY CHOICE: prefailure or not); in the past: LOOK CLOSER.
+    # A mark smartctl does not write, a value at its threshold that smartctl did not mark, or a value or threshold
+    # that is no number from 0 to 255, is LOOK CLOSER (MY CHOICE; thresholds 0, 254 and 255 left out, as these do
+    # not mark a failure point by my knowledge of ATA; smartctl leaves out a value or threshold it cannot read).
+    (attrs($s)[] | select(.when_failed == "now") | {lvl: "REJECT", tag: "attr_now", txt: "attribute \(.id) \(.name): value \(.value) is at or below the maker's threshold \(.thresh)", why: "the drive itself marks this measure as failed"}),
+    (attrs($s)[] | select(.when_failed == "past") | {lvl: "LOOK", tag: "attr_past", txt: "attribute \(.id) \(.name): its worst value \(.worst) reached the maker's threshold \(.thresh) in the past", why: "the drive went past this limit once and is back above it now"}),
+    (attrs($s)[] | select(((.when_failed // "") | IN("", "now", "past")) | not)
+     | {lvl: "LOOK", tag: "attr_odd", txt: "attribute \(.id) \(.name): a failure mark smartctl does not write (\(.when_failed | tojson))", why: "the record is damaged; this measure cannot be judged"}),
+    (attrs($s)[] | select((.when_failed // "") == "" and (.thresh | ok_num(1; 253)) and (.value | num) != null and .value <= .thresh)
+     | {lvl: "LOOK", tag: "attr_odd", txt: "attribute \(.id) \(.name): value \(.value) is at or below the maker's threshold \(.thresh), yet smartctl does not mark it", why: "the record does not add up; this measure cannot be judged"}),
+    (attrs($s)[] | select([.value, .thresh] | any(. != null and (ok_num(0; 255) | not)))
+     | {lvl: "LOOK", tag: "attr_odd", txt: "attribute \(.id) \(.name): value \(.value | tojson) or threshold \(.thresh | tojson) is no number from 0 to 255", why: "the record is damaged; this measure cannot be judged"}),
+    # MY CHOICE: retired sectors ask for judgment; sectors or reads the drive could not recover are a REJECT,
+    # pending sectors on an SSD a LOOK CLOSER (their meaning varies by maker; smartctl's drivedb.h notes of the
+    # Crucial MX500's attribute 197 "May flip 0 <> 1")
+    count_rule(realloc($s); "reallocated sectors"; "LOOK"; "realloc"; "the drive has retired bad spots and moved their data; a few occur on healthy drives, many or a rising number warn of damage"),
+    count_rule(pending($s); "pending sectors"; (if $ssd == true then "LOOK" else "REJECT" end); "pending";
+      if $ssd == true then "the drive could not read these sectors the last time it tried; on an SSD this count means different things by maker (on the Crucial MX500 it is known to flip between 0 and 1): ask, and read the maker's sheet"
+      else "the drive could not read these sectors the last time it tried: data on them is at risk" end),
+    count_rule(offline_unc($s); "offline uncorrectable sectors"; "REJECT"; "unc"; "the drive's own scan found sectors it cannot read"),
+    count_rule(reported_unc($s); "uncorrectable errors"; "REJECT"; "unc"; "reads failed even after error correction at some time in its life"),
+    # MY CHOICE: an end-to-end error is a REJECT (the drive caught damaged data in its own data path), a LOOK
+    # CLOSER on a drive outside smartctl's database, where 184 carries only smartctl's default name;
+    # failed program or erase operations, bad blocks found in use and used reserve blocks ask for judgment
+    count_rule(end_to_end($s); "end-to-end errors"; (if in_db($s) then "REJECT" else "LOOK" end); "e2e"; "the drive caught damaged data inside itself, between its interface and its flash or platters"),
+    (flash_faults($s)[] | {lvl: "LOOK", tag: "flash", txt: "attribute \(.id) \(.name): \(raw_count | commas)", why: "the drive has retired failing flash blocks; a few occur on healthy drives, many warn of wear or damage"}),
+    # MY CHOICE: 100 or more transfer errors on its link in its life ask for a look at its connector
+    (crc($s) as $c | if ($c.v | num) != null and $c.v >= 100 then {lvl: "LOOK", tag: "crc", txt: "interface CRC errors: \($c.v | commas) (\($c.src))", why: "many transfer errors on its link in its life: a bad cable in its old machine, or a damaged connector on the drive: look at the connector"} else empty end),
+    # MY CHOICE: the basic counts a drive must report before it can be accepted
+    (if $hs and $k == "ata" then
+       (if realloc($s).v == null then {lvl: "LOOK", tag: "missing", txt: "reallocated sectors: not reported", why: "a basic health count is missing, so damage could go unseen"} else empty end),
+       (if $ssd == true and reported_unc($s).v == null then {lvl: "LOOK", tag: "missing", txt: "uncorrectable errors: not reported", why: "a basic health count is missing, so damage could go unseen"} else empty end),
+       (if $ssd == false and pending($s).v == null then {lvl: "LOOK", tag: "missing", txt: "pending sectors: not reported", why: "a basic health count is missing, so damage could go unseen"} else empty end),
+       (if $ssd != false and $w.v == null then {lvl: "LOOK", tag: "missing", txt: "wear: \($w.raw // "not reported")\(if $ssd == null then ", and the drive does not say whether it is an SSD" else "" end)", why: "how much of its life is used is unknown"} else empty end),
+       (log_state(ata_errlog($s)) as $l | if $l == "ok" then empty else {lvl: "LOOK", tag: "errlog", txt: "error log: \(if $l == "absent" then "not reported" else "not readable (smartctl wrote no count)" end)", why: "the drive's record of failed commands is missing, so past errors could go unseen"} end),
+       (log_state(ata_stlog($s)) as $l | if $l == "ok" then empty else {lvl: "LOOK", tag: "stlog", txt: "self-test log: \(if $l == "absent" then "not reported" else "not readable (smartctl wrote no count)" end)", why: "the results of the drive's past self-tests are missing"} end)
+     else empty end),
+    (if $hs and $k == "nvme" and nvme_stlog_state($s) == "absent" then {lvl: "LOOK", tag: "stlog", txt: "self-test log: not readable", why: "the results of the drive's past self-tests are missing"} else empty end),
+    (if $f != null and has_smart($f; kind($f)) and (stlog_readable($f) | not) and stlog_readable($s) then {lvl: "LOOK", tag: "stlog", txt: "the self-test log could not be read at the start of the check", why: "without it, an older result in the log cannot be told apart from this check's own"} else empty end),
+    # 100 % is the maker's rated endurance used up (NVMe and ACS define the indicator so);
+    # MY CHOICE: from 50 % on, half its rated life is gone: LOOK CLOSER; a guess under 50 % gets a note
+    (if ($w.v | num) == null then empty
+     elif $w.v >= 100 then {lvl: (if $w.guess == true then "LOOK" else "REJECT" end), tag: "wear", txt: "wear: \($w.v) % of the rated endurance used (\($w.src))", why: "by the maker's own measure its write endurance is used up"}
+     elif $w.v >= 50 then {lvl: "LOOK", tag: "wear", txt: "wear: \($w.v) % of the rated endurance used (\($w.src))", why: "half or more of its rated life is gone"}
+     elif $w.guess == true and $w.v >= 0 then {lvl: "NOTE", tag: "wear", txt: "wear \($w.v) % is smartctl's estimate, not a standard figure (\($w.src))", why: "read that attribute against the maker's sheet"}
+     else empty end),
+    (if $k == "nvme" and $hs then health($s) as $h
+       | (($h.critical_warning | bits_of)[] as $b
+          | if $b == 1 then {lvl: "LOOK", tag: "status", txt: "critical warning: \(cw_text[1])", why: "the drive is too hot or too cold right now; let it settle and check again"}
+            elif $b <= 5 then {lvl: "REJECT", tag: "status", txt: "critical warning: \(cw_text[$b])", why: "the drive reports a serious fault"}
+            else {lvl: "LOOK", tag: "status", txt: "critical warning bit \($b) is set, which smartctl does not name", why: "the drive flags a condition this check cannot name"} end),
+         (["critical_warning", "available_spare", "available_spare_threshold", "percentage_used", "media_errors"][] as $key
+          | if $h[$key] == null then {lvl: "LOOK", tag: "missing", txt: "NVMe health log: \($key) not reported", why: "a basic health value is missing"} else empty end),
+         # below the threshold is critical warning bit 0 (NVMe); MY CHOICE: any spare used asks for judgment
+         (if ($h.available_spare | num) != null and ($h.available_spare_threshold | num) != null and $h.available_spare < $h.available_spare_threshold
+          then {lvl: "REJECT", tag: "spare", txt: "available spare: \($h.available_spare) %, below its threshold of \($h.available_spare_threshold) %", why: "the reserve for worn-out blocks is used up"}
+          elif ($h.available_spare | num) != null and $h.available_spare < 100
+          then {lvl: "LOOK", tag: "spare", txt: "available spare: \($h.available_spare) % (threshold \($h.available_spare_threshold | text) %)", why: "the drive has used part of its reserve for worn-out or bad blocks"}
+          else empty end),
+         # MY CHOICE: any unrecovered data integrity error is a REJECT
+         (if (($h.media_errors | num) // 0) > 0 then {lvl: "REJECT", tag: "media", txt: "media and data integrity errors: \($h.media_errors | commas)", why: "the drive met data it could not recover"} else empty end),
+         # MY CHOICE: time above the critical temperature asks for judgment
+         (if (($h.critical_comp_time | num) // 0) > 0 then {lvl: "LOOK", tag: "temp", txt: "time above the critical temperature: \($h.critical_comp_time | commas) minutes in its life", why: "it ran hot enough to risk damage at some time"} else empty end)
+     else empty end),
+    # SCSI and SAS: MY CHOICE that the defect list and the read and write error counters must be there;
+    # a drive that answers as plain SCSI through a USB adapter shows only the adapter's view: LOOK CLOSER
+    (if $k == "scsi" and $hs then
+       (if via_usb($e) then {lvl: "LOOK", tag: "scsi_usb", txt: "the drive answers as a plain SCSI device through the USB adapter", why: "the drive's own ATA or NVMe health data does not come through; what is shown is the adapter's view"} else empty end),
+       (if $s.scsi_grown_defect_list == null then {lvl: "LOOK", tag: "missing", txt: "grown defect list: not reported", why: "a basic health count is missing, so damage could go unseen"} else empty end),
+       (["read", "write"][] as $d | if $s.scsi_error_counter_log[$d].total_uncorrected_errors == null then {lvl: "LOOK", tag: "missing", txt: "\($d) uncorrected errors: not reported", why: "a basic health count is missing, so damage could go unseen"} else empty end),
+       (if (($s.scsi_grown_defect_list | num) // 0) > 0 then {lvl: "LOOK", tag: "realloc", txt: "grown defect list: \($s.scsi_grown_defect_list | commas) entries", why: "the drive has retired bad spots since it left the factory"} else empty end),
+       (["read", "write", "verify"][] as $d | ($s.scsi_error_counter_log[$d].total_uncorrected_errors | num) as $u
+        | if ($u // 0) > 0 then {lvl: "REJECT", tag: "unc", txt: "\($d): \($u | commas) uncorrected errors (SCSI error counter log)", why: "the drive could not correct errors at some time in its life"} else empty end)
+     else empty end),
+    (temps($s) as $t | if ($t.now | num) != null and $t.limit != null and $t.now >= $t.limit then {lvl: "LOOK", tag: "temp", txt: "temperature: \($t.now) °C now, at or above its rated maximum of \($t.limit) °C", why: "it is too hot right now; let it cool and check again"} else empty end),
+    # MY CHOICE: any entry in an ATA drive's error log asks for judgment (NVMe drives also log commands they refuse: not judged)
+    (if $k == "ata" then ata_errors($s) as $x
+       | if $x != null and $x.count > 0 then {lvl: "LOOK", tag: "errlog", txt: "error log: \($x.count | commas) errors in its life\(if $x.newest != null then "; the newest at power-on hour \($x.newest.lifetime_hours // "?"): \($x.newest.error_description // "no description")" else "" end)", why: "the drive reported failed commands: UNC is a read it could not correct, ICRC a transfer error on the cable, ABRT a command it refused"} else empty end
+     else empty end),
+    # the self-test history before this check: its newest finished test failed is a REJECT, an older failure a
+    # LOOK CLOSER, one that a later passed extended test outdates (smartctl's rule for exit bit 7) only a note;
+    # an entry without a readable status is a LOOK CLOSER
+    (history($e) as $h | [$h[] | select(.running | not)] as $done
+     | ($done | to_entries | map(select(.value.passed and .value.extended)) | (.[0].key // null)) as $ext_ok
+     | (($done | to_entries[] | select(.value.failed)
+         | "\(.value.type), \(.value.text), at power-on hour \(.value.hours // "?")" as $what
+         | if .key == 0 then {lvl: "REJECT", tag: "selftest", txt: "the newest self-test in its log\(if $run != null and stlog_readable($f) then " before this check" else "" end) failed: \($what)", why: "the drive's own test found a fault"}
+           elif $ext_ok != null and .key > $ext_ok then {lvl: "NOTE", tag: "selftest_old", txt: "an older self-test failed (\($what)); a later extended self-test passed", why: "smartctl counts that failure as outdated"}
+           else {lvl: "LOOK", tag: "selftest", txt: "an earlier self-test failed: \($what)", why: "the drive found a fault once; later tests passed, but ask what happened"} end),
+        ([$done[] | select(.unknown)] | length) as $u
+        | if $u > 0 then {lvl: "LOOK", tag: "selftest", txt: "\($u) self-test log entries have no readable status", why: "their results are unknown"} else empty end)),
+    # this check's own short self-test: it counts only when it is in the log as PASSED
+    (if $run == null then
+       (if $e.mode == "device" then {lvl: "LOOK", tag: "selftest_run", txt: "the record does not say whether the drive's short self-test ran", why: "the record is incomplete, so this check's self-test cannot be judged"} else empty end)
+     elif $run.wanted == false then {lvl: "NOTE", tag: "skip", txt: "not checked: the drive's short self-test (--no-selftest)"}
+     elif ($run.why_not // null) != null then
+       (if $k == "scsi" then {lvl: "NOTE", tag: "selftest_run", txt: "the drive's short self-test: \($run.why_not)"}
+        elif $run.unsupported == true and selftest_absent_shown($f // $s; kind($f // $s)) then {lvl: "NOTE", tag: "selftest_run", txt: "the drive's short self-test: \($run.why_not)", why: "the other checks still count"}
+        elif $run.unsupported == true then {lvl: "LOOK", tag: "selftest_run", txt: "the drive's short self-test was not run (\($run.why_not)), but the record does not show that the drive lacks one", why: "the drive's own test is missing from this check"}
+        else {lvl: "LOOK", tag: "selftest_run", txt: "the drive's short self-test: \($run.why_not)", why: "the drive's own test is missing from this check"} end)
+     elif $ours then
+       (if $tl[0].passed then empty
+        elif $tl[0].failed then {lvl: "REJECT", tag: "selftest", txt: "the short self-test run now failed: \($tl[0].type), \($tl[0].text), at power-on hour \($tl[0].hours // "?")", why: "the drive's own test found a fault"}
+        else {lvl: "LOOK", tag: "selftest_run", txt: "the short self-test run now did not complete: \($tl[0].text)", why: "the drive's own test gave no result; run the check again"} end)
+     elif ($run.timeout // false) then {lvl: "LOOK", tag: "selftest_run", txt: "the drive's short self-test did not finish within \($run.limit_s | secs_text)", why: "it keeps running inside the drive and stops on its own; its result is unknown"}
+     else {lvl: "LOOK", tag: "selftest_run", txt: "the result of the short self-test run now is not in the drive's log", why: "the drive's own test result is unknown"} end),
+    # MY CHOICE: a failed read is a REJECT; fewer than three reads, a read under 20 MB/s, or a region slower
+    # than a third of the fastest ask for judgment
+    (if ($e.reads | type) == "array" then
+       ($e.reads[] | select(.ok == false) | {lvl: "REJECT", tag: "read", txt: "reading \(.mib) MiB at the \(.where) of the drive failed: \(.error // "exit status \(.rc)")", why: "the drive did not deliver its data there"}),
+       ($e.reads[] | select(.ok != false and (.ok != true or ((.bytes | ok_num(1; 1e15)) | not))) | {lvl: "LOOK", tag: "read", txt: "the read at the \(.where) has no readable result", why: "the record is damaged; this read cannot be judged"}),
+       (if ($e.reads | length) < 3 then {lvl: "LOOK", tag: "read", txt: "the read sample holds \($e.reads | length) of 3 reads", why: "part of the drive was not read"} else empty end),
+       ([$e.reads[] | select(.ok == true and ((.seconds | num) // 0) > 0 and ((.bytes | num) // 0) > 0) | {w: .where, s: (.bytes / .seconds)}] as $sp
+        | (if ($sp | length) >= 2 and ($sp | map(.s) | min) < ($sp | map(.s) | max) / 3 then
+             {lvl: "LOOK", tag: "speed", txt: "uneven read speed: from \(($sp | map(.s) | min) / 1e6 | fixed(0)) to \(($sp | map(.s) | max) / 1e6 | fixed(0)) MB/s",
+              why: "one region reads far slower than the rest: weak media or read retries\(if via_usb($e) then ", or a pause of the USB adapter (some stall for about 30 s)" else "" end); run the check again before deciding"}
+           else empty end),
+          ($sp[] | select(.s < 20e6) | {lvl: "LOOK", tag: "speed", txt: "slow read: \(.s / 1e6 | fixed(1)) MB/s at the \(.w) of the drive", why: "under 20 MB/s: weak media, read retries, or a slow link (USB 2 gives about 35 MB/s)"}))
+     elif $e.mode == "device" then
+       (if $e.read_skipped == "--no-read" then {lvl: "NOTE", tag: "skip", txt: "not checked: the read sample (--no-read)"}
+        else {lvl: "LOOK", tag: "read", txt: "the read sample was not run: \($e.read_skipped // "the record does not say why")", why: "no part of the drive was read"} end)
+     else empty end),
+    # the two reads of one check: a bad count that rose, one that fell (these counts only grow; pending sectors leave
+    # theirs when the drive reads, rewrites or retires them: a note), a serial that changed
+    (if $f == null or $s == null then empty
+     else ([["reallocated sectors", realloc($f).v, realloc($s).v],
+            ["pending sectors", pending($f).v, pending($s).v],
+            ["uncorrectable errors", reported_unc($f).v, reported_unc($s).v],
+            ["offline uncorrectable sectors", offline_unc($f).v, offline_unc($s).v],
+            ["interface CRC errors", crc($f).v, crc($s).v],
+            ["media and data integrity errors", health($f).media_errors, health($s).media_errors],
+            ["error log entries", ata_errors($f).count, ata_errors($s).count]][]
+           | select((.[1] | num) != null and (.[2] | num) != null and .[2] != .[1])
+           | if .[2] > .[1] then {lvl: "LOOK", tag: "rise", txt: "\(.[0]) rose from \(.[1] | commas) to \(.[2] | commas) during this check", why: (if .[0] == "interface CRC errors" then "the link had transfer errors just now: the adapter, the cable or the drive's connector" else "the drive got worse while it was being checked" end)}
+             elif .[0] == "pending sectors" then {lvl: "NOTE", tag: "fall", txt: "pending sectors fell from \(.[1] | commas) to \(.[2] | commas) during this check", why: "a sector leaves this count when the drive reads or rewrites it successfully, or retires it"}
+             else {lvl: "LOOK", tag: "fall", txt: "\(.[0]) fell from \(.[1] | commas) to \(.[2] | commas) during this check", why: "this count only grows: the two reads may come from different drives, or the adapter mixed up its answers; run the check again"} end),
+          (if (($f.serial_number // "") | tostring) != (($s.serial_number // "") | tostring) then {lvl: "LOOK", tag: "id", txt: "the serial changed during this check: \($f.serial_number // "none" | tostring) at the first read, \($s.serial_number // "none" | tostring) at the last", why: "the two reads may come from different drives; run the check again"} else empty end)
+     end),
+    (if $e.mode == "replay" then {lvl: "NOTE", tag: "skip", txt: "not part of this record: a self-test run and the read sample (judged from smartctl's JSON alone)"} else empty end)
+  ];
+# smartctl's exit status bits, as a second opinion: a bit whose concern no rule above already named
+def exit_rules($e; $fs):
+  def covered($t): any($fs[]; .tag == $t);
+  ([$e.smart_first.smartctl.exit_status, $e.smart.smartctl.exit_status] | map(bits_of) | add | unique)[]
+  | if . == 0 then {lvl: "LOOK", tag: "bit", txt: "smartctl exit status bit 0: \(bit_text[0])", why: "a fault in how smartctl was called; the record may be incomplete"}
+    elif . == 1 then {lvl: "LOOK", tag: "bit", txt: "smartctl exit status bit 1: \(bit_text[1])", why: "smartctl could not read the drive's identity at some point"}
+    elif . == 2 then {lvl: "NOTE", tag: "bit", txt: "smartctl exit status bit 2: \(bit_text[2])", why: "a value it could not read shows as not reported"}
+    elif . == 3 and (covered("status") | not) then {lvl: "REJECT", tag: "bit", txt: "smartctl exit status bit 3: \(bit_text[3])", why: "the drive reports that it is failing"}
+    elif . == 4 and (covered("attr_now") | not) then {lvl: "REJECT", tag: "bit", txt: "smartctl exit status bit 4: \(bit_text[4])", why: "the drive itself marks a measure as failed"}
+    elif . == 5 and (covered("attr_past") | not) then {lvl: "LOOK", tag: "bit", txt: "smartctl exit status bit 5: \(bit_text[5])", why: "a measure crossed its limit once"}
+    elif . == 6 and (covered("errlog") | not) then {lvl: "LOOK", tag: "bit", txt: "smartctl exit status bit 6: \(bit_text[6])", why: "the drive reported failed commands"}
+    elif . == 7 and (covered("selftest") | not) then {lvl: "LOOK", tag: "bit", txt: "smartctl exit status bit 7: \(bit_text[7])", why: "a self-test of the drive found a fault"}
+    else empty end;
+def all_findings($e): rules($e) as $fs | $fs + [exit_rules($e; $fs)];
+def verdict($fs): if any($fs[]; .lvl == "REJECT") then "REJECT" elif any($fs[]; .lvl == "LOOK") then "LOOK CLOSER" else "ACCEPT" end;
+
+# ---- the report
+def font: {
+  "A": [" ### ", "#   #", "#####", "#   #", "#   #"], "C": [" ####", "#    ", "#    ", "#    ", " ####"],
+  "E": ["#####", "#    ", "#### ", "#    ", "#####"], "J": ["  ###", "    #", "    #", "#   #", " ### "],
+  "K": ["#   #", "#  # ", "###  ", "#  # ", "#   #"], "L": ["#    ", "#    ", "#    ", "#    ", "#####"],
+  "O": [" ### ", "#   #", "#   #", "#   #", " ### "], "P": ["#### ", "#   #", "#### ", "#    ", "#    "],
+  "R": ["#### ", "#   #", "#### ", "#  # ", "#   #"], "S": [" ####", "#    ", " ### ", "    #", "#### "],
+  "T": ["#####", "  #  ", "  #  ", "  #  ", "  #  "], " ": ["   ", "   ", "   ", "   ", "   "]};
+def big: . as $w | font as $f | [range(0; 5) as $r | [$w | split("")[] | $f[.][$r]] | join(" ")];
+def label_cmp($have; $want; $exact):
+  if ($want // "") == "" or $have == null then ""
+  elif (if $exact then ($have | norm) == ($want | norm) else ($have | norm | contains($want | norm)) end) then "   [you gave \($want): matches]"
+  else "   [you gave \($want): DOES NOT MATCH]" end;
+def header($e):
+  ["drive_check: \(if ($e.replayed // null) != null then "replay of \($e.replayed)" else ($e.device // "?") end); smartctl's record from \($e.smart.local_time.asctime // $e.smart_first.local_time.asctime // "an unknown time")"]
+  + (if $e.mode == "replay" then ["  (smartctl's JSON alone: no drive was asked anything now)"] else [] end);
+def identity_lines($e):
+  ($e.smart // null) as $s | kind($s) as $k | model_of($e) as $mv | serial_of($e) as $sv | ($e.host.lsblk // {}) as $l
+  | ($e.expect.size_gb | num) as $want
+  | ["WHO THE DRIVE IS",
+     row("model"; "\($mv.v | text)\(if $mv.v != null and ($mv.drive | not) then " (as the USB adapter or the kernel reports it)" else "" end)\(label_cmp($mv.v; $e.expect.model; false))"),
+     row("serial"; "\($sv.v | text)\(if $sv.v != null and ($sv.drive | not) then " (as the USB adapter or the kernel reports it)" else "" end)\(label_cmp($sv.v; $e.expect.serial; true))"),
+     row("firmware"; ($s.firmware_version // $s.scsi_revision // null)),
+     row("capacity"; drive_size($s) as $c | kernel_size($e) as $kz
+       | (if ($c | type) == "number" then "\($c | commas) bytes (\($c | dec_bytes))\(if $kz != null and $kz != $c then "; the computer sees \($kz | commas) bytes" else "" end)"
+          elif $c != null then "\($c | tojson) (not a number)"
+          elif $kz != null then "not reported by the drive; the computer sees \($kz | commas) bytes (\($kz | dec_bytes))"
+          else "not reported" end)
+         + (if $want == null then "" elif ($c | ok_num(1e9; 1e15)) and $c >= $want * 1e9 and $c <= $want * 1.2e9 then "   [you gave \($want) GB: matches]" else "   [you gave \($want) GB: NOT CONFIRMED]" end)),
+     row("sector size"; (($s.logical_block_size // $l["log-sec"]) | num) as $ls | (($s.physical_block_size // $l["phy-sec"]) | num) as $ps
+       | if $ls == null then null else "\($ls) bytes logical\(if $ps != null then ", \($ps) bytes physical" else "" end)" end),
+     row("kind"; if $k == "nvme" then "NVMe (smartctl reports no rotation rate for NVMe)"
+       elif ($s.rotation_rate | num) == 0 then "solid state (SSD)\(if ($s.form_factor.name // null) != null then ", \($s.form_factor.name)" else "" end)"
+       elif ($s.rotation_rate | num) != null then "hard disk, \($s.rotation_rate) rpm\(if ($s.form_factor.name // null) != null then ", \($s.form_factor.name)" else "" end)"
+       else null end),
+     row("interface"; if $k == "ata" then "\($s.sata_version.string // "SATA version not reported"); link now \($s.interface_speed.current.string // "not reported"), at most \($s.interface_speed.max.string // "not reported")"
+       elif $k == "nvme" then "NVMe \($s.nvme_version.string // "version not reported")\(if ($e.host.pcie // null) != null then "; PCIe link \($e.host.pcie.speed // "?") x\($e.host.pcie.width // "?"), at most \($e.host.pcie.max_speed // "?") x\($e.host.pcie.max_width // "?")" else "" end)"
+       elif $k == "scsi" then ($s.scsi_transport_protocol.name // null)
+       else null end)]
+  + (if ($e.host.usb // null) != null then [row("connected through"; "USB adapter \([$e.host.usb.manufacturer, $e.host.usb.product] | map(select(. != null and . != "")) | join(" ") | if . == "" then "(no name)" else . end) (USB id \($e.host.usb.vendor_id):\($e.host.usb.product_id)), driver \($e.host.usb.driver // "?"), USB link \($e.host.usb.speed_mbps // "?") Mb/s")] else [] end)
+  + (if ($s.wwn.oui | type) == "number" then [row("WWN"; "\($s.wwn.naa) \($s.wwn.oui | hexw(6)) \($s.wwn.id | hexw(9))")] else [] end)
+  + [row("read with"; if $s == null then "nothing: smartctl gave no record"
+      else "smartctl \(($s.smartctl.version // []) | map(tostring) | join("."))\(if ($e.smart_type // "") != "" then " -d \($e.smart_type)" else "" end)\(if $k == "ata" then "; in smartctl's drive database: \(if in_db($s) then "yes" else "no, so the attribute names are smartctl's defaults" end)" else "" end)" end)]
+  + (if ($e.host.system // false) == true then [row("in use"; "HOLDS THE RUNNING SYSTEM (mounted: \($e.host.mounts | join(", ")))")]
+     elif (($e.host.mounts // []) | length) > 0 then [row("in use"; "mounted: \($e.host.mounts | join(", "))")]
+     else [] end);
+def mtext: if .v == null then (.raw // "not reported") else "\(.v | shown) (\(.src))" end;
+def amount_text: if .v == null then (.raw // "not reported") else "\(.v | dec_bytes) (\(.src))" end;
+def exit_lines($s; $label):
+  $s.smartctl.exit_status as $x
+  | if $s == null then []
+    elif $x == null then [row($label; "not recorded")]
+    elif ($x | ok_num(0; 255)) | not then [row($label; "\($x | tojson) (not a valid exit status)")]
+    elif $x == 0 then [row($label; "0, nothing flagged")]
+    else [row($label; "\($x): bits \($x | bits_of | map(tostring) | join(", ")) set")] + ($x | bits_of | map("      bit \(.): \(bit_text[.])")) end;
+def log_text($state; $ok_text):
+  if $state == "absent" then "not reported" elif $state == "unreadable" then "not readable (smartctl wrote no count)" else $ok_text end;
+def health_lines($e):
+  ($e.smart // null) as $s | kind($s) as $k | has_smart($s; $k) as $hs
+  | if ($hs | not) then
+      ["HEALTH", "  no SMART data came through: the drive's health is unknown"]
+      + exit_lines($s; "smartctl exit status") + [($s.smartctl.messages // [])[]? | "  smartctl says: \(.string // "")"]
+    else
+      status($s) as $st | temps($s) as $t | selftests($s; $k) as $tl
+      | ["HEALTH (SMART\(if $e.mode == "device" then ", read at the end of the check" else "" end))",
+         row("overall verdict"; if $k == "nvme" then health($s).critical_warning as $cw
+             | (if $cw == null then "not reported" elif $cw == 0 then "PASSED (no critical warning)" else "FAILED: critical warning \($cw | tojson)" end)
+           elif $st.passed == true then "PASSED\(if $st.by_attributes then ", by smartctl's attribute check (the drive's own status did not come through)" else ", by the drive's own SMART status" end)"
+           elif $st.passed == false then "FAILED\(if $st.by_attributes then ", by smartctl's attribute check" else "" end)"
+           else "not reported" end),
+         row("powered on"; $s.power_on_time.hours | hours_text),
+         row("power cycles"; $s.power_cycle_count | shown),
+         row("unsafe shutdowns"; unsafe($s; $k) | mtext),
+         row("wear (life used)"; wear($s; $k) as $w
+           | if $w.v != null then "\($w.v | shown) % of the rated endurance (\($w.src))"
+             elif $w.raw != null then $w.raw
+             elif (($s.rotation_rate | num) // 0) > 0 then "not applicable (hard disk)"
+             else "not reported" end),
+         row("written"; amount($s; $k; "written") | amount_text),
+         row("read"; amount($s; $k; "read") | amount_text)]
+      + (if $k == "ata" then
+          [row("reallocated sectors"; realloc($s) | mtext),
+           row("pending sectors"; pending($s) | mtext),
+           row("uncorrectable errors"; reported_unc($s) | mtext),
+           row("offline uncorrectable"; offline_unc($s) | mtext),
+           row("end-to-end errors"; end_to_end($s) | mtext),
+           row("interface CRC errors"; crc($s) | mtext),
+           row("error log"; ata_errors($s) as $x
+             | log_text(log_state(ata_errlog($s));
+                 if ($x.count // 0) == 0 then "no errors recorded"
+                 else "\($x.count | commas) errors in its life; the newest at power-on hour \($x.newest.lifetime_hours // "?"): \($x.newest.error_description // "no description")" end))]
+        elif $k == "nvme" then health($s) as $h
+          | [row("critical warning"; if $h.critical_warning == null then "not reported" elif $h.critical_warning == 0 then "none"
+               elif ($h.critical_warning | ok_num(0; 255)) | not then $h.critical_warning | tojson
+               else ($h.critical_warning | bits_of | map(if . < 6 then cw_text[.] else "bit \(.)" end) | join("; ")) end),
+             row("available spare"; if $h.available_spare == null then "not reported" else "\($h.available_spare | shown) % (threshold \($h.available_spare_threshold | shown) %)" end),
+             row("media errors"; $h.media_errors | shown),
+             row("error log entries"; "\($h.num_err_log_entries | shown) (not judged: NVMe drives also log commands they refuse)"),
+             row("time too hot"; if $h.warning_temp_time == null and $h.critical_comp_time == null then "not reported"
+               else "\($h.warning_temp_time | shown) minutes above the warning temperature, \($h.critical_comp_time | shown) above the critical one" end)]
+        elif $k == "scsi" then
+          [row("grown defects"; $s.scsi_grown_defect_list | shown),
+           row("uncorrected errors"; ["read", "write", "verify"] | map("\(.) \($s.scsi_error_counter_log[.].total_uncorrected_errors | shown)") | join(", "))]
+        else [] end)
+      + [row("temperature"; if $t.now == null then "not reported" else "\($t.now | shown) °C now\(if $t.life_max != null then "; highest in its life \($t.life_max) °C" else "" end)\(if $t.limit != null then "; rated maximum \($t.limit) °C" else "" end)" end),
+         row("self-test log";
+           (if $k == "ata" then log_state(ata_stlog($s)) elif $k == "nvme" then (nvme_stlog_state($s) | if . == "absent" then "unreadable" else . end) else "ok" end) as $ls
+           | if $ls == "unsupported" then "none: the drive offers no self-test"
+             elif $ls != "ok" then log_text($ls; "")
+             elif ($tl | length) == 0 then (if $k == "scsi" then "none logged, or not readable" else "none logged" end)
+             else "\($tl | length) logged, \([$tl[] | select(.failed)] | length) failed; the newest: \($tl[0].type), \($tl[0].text)\(if $tl[0].hours != null then ", at power-on hour \($tl[0].hours)" else "" end)" end)]
+      + exit_lines($s; "smartctl exit status")
+      + (if $e.smart_first != null and ($e.smart_first.smartctl.exit_status // null) != ($s.smartctl.exit_status // null) then exit_lines($e.smart_first; "  ... at the first read") else [] end)
+      + [($s.smartctl.messages // [])[]? | "  smartctl says: \(.string // "")"]
+    end;
+def selftest_lines($e):
+  ($e.selftest // null) as $run | ($e.smart // null) as $s | selftests($s; kind($s)) as $tl
+  | if $run == null then []
+    else ["THE DRIVE'S SHORT SELF-TEST",
+      "  " + (if $run.wanted == false then "not run: --no-selftest"
+        elif ($run.why_not // null) != null then "not run: \($run.why_not)"
+        else "started \($run.start_clock // "?")\(if $run.already_running == true then " (one was already running: waited for it)" else "" end); "
+          + (if ours($e) then "result after \($run.seconds | secs_text): \($tl[0].text) (the log entry at power-on hour \($tl[0].hours))\(if ($run.timeout // false) then "; the drive still said \"in progress\" at the time limit, but its log holds this result" else "" end)"
+             elif ($run.timeout // false) then "not finished after \($run.seconds | secs_text); it keeps running inside the drive"
+             else "after \($run.seconds | secs_text) no new result is in the drive's log" end)
+        end)]
+    end;
+def read_lines($e):
+  if ($e.reads | type) == "array" then
+    ["READ SAMPLE (direct reads into /dev/null; nothing is written)"]
+    + (if ($e.reads | length) == 0 then ["  no reads recorded"] else [] end)
+    + [$e.reads[] | "  " + (.where | tostring | pad(8)) + ("at \(.offset_mib | commas) MiB" | pad(22))
+        + (if .ok == false then "FAILED: \(.error // "exit status \(.rc)")"
+           elif .ok != true or ((.bytes | ok_num(1; 1e15)) | not) then "no readable result"
+           elif ((.seconds | num) // 0) > 0 and ((.bytes | num) // 0) > 0 then "\(.mib) MiB in \(.seconds | fixed(2)) s: \(.bytes / .seconds / 1e6 | fixed(0)) MB/s"
+           else "\(.mib) MiB read; time not measured (\(.note // "no timing"))" end)]
+  elif $e.mode == "device" then ["READ SAMPLE", "  not run: \($e.read_skipped // "the record does not say why")"]
+  else [] end;
+def timing_lines($e):
+  if ($e.timings // null) == null then []
+  else ["TIME TAKEN",
+    "  " + ([["first SMART read", "smart_first"], ["read sample", "read"], ["self-test", "selftest"], ["last SMART read", "smart_last"], ["total", "total"]]
+      | map(select(($e.timings[.[1]] | num) != null and (.[1] != "selftest" or $e.selftest.started == true))
+            | "\(.[0]) \($e.timings[.[1]] | secs_text)") | join(", ")), ""]
+  end;
+def verdict_lines($e; $color):
+  all_findings($e) as $fs | verdict($fs) as $v
+  | (if $color then (if $v == "ACCEPT" then "\u001b[1;32m" elif $v == "REJECT" then "\u001b[1;31m" else "\u001b[1;33m" end) else "" end) as $on
+  | (if $color then "\u001b[0m" else "" end) as $off
+  | def sentence: if test("[.!?]$") then . else . + "." end;
+    def cap: if length > 0 then (.[0:1] | ascii_upcase) + .[1:] else . end;
+    {banner: ([("=" * 72)] + [$v | big[] | "   " + $on + . + $off] + [("=" * 72)]),
+     rest: (["  verdict: \($v)",
+       "  " + (if $v == "ACCEPT" then "nothing wrong was found in what was checked; the notes say what was not checked"
+               elif $v == "REJECT" then "a defect or a wrong drive was found (below): refusing it is the safe choice"
+               else "no hard defect was found, but each reason below needs your judgment before you pay" end)]
+      + [$fs[] | select(.lvl == "REJECT") | "  REJECT       \(.txt | clean | sentence)\(if .why then " Meaning: \(.why | sentence)" else "" end)"]
+      + [$fs[] | select(.lvl == "LOOK") | "  LOOK CLOSER  \(.txt | clean | sentence)\(if .why then " Meaning: \(.why | sentence)" else "" end)"]
+      + [$fs[] | select(.lvl == "NOTE") | "  note         \(.txt | clean | sentence)\(if .why then " \(.why | cap | sentence)" else "" end)"])};
+def report($color):
+  . as $e | verdict_lines($e; $color) as $v
+  | ((header($e) + [""] + identity_lines($e) + [""] + health_lines($e) + [""]
+      + (selftest_lines($e) | if length > 0 then . + [""] else . end)
+      + (read_lines($e) | if length > 0 then . + [""] else . end)
+      + timing_lines($e)) | map(clean))
+    + $v.banner + ($v.rest | map(clean))
+  | .[];
+
+# ---- the drive list (lsblk -J of the whole tree)
+def list_view:
+  def mounts_of: [.. | objects | (.mountpoints // [.mountpoint]) | .[]? | select(. != null)] | unique;
+  def flag($x): $x == true or $x == "1" or $x == 1;
+  [.blockdevices[] | select(.type == "disk")
+    | mounts_of as $m
+    | {path: (.path // "/dev/\(.name)"), size: (.size | if type == "string" then (tonumber? // null) else . end),
+       tran: (.tran // "-"), model: ((.model // "-") | trim), serial: ((.serial // "-") | trim),
+       removable: (flag(.rm) or flag(.hotplug) or .tran == "usb"), system: (($m | index("/")) != null), mounts: $m}] as $all
+  | ($all | map(select((.size // 0) == 0)) | length) as $empty
+  | ($all | map(select((.size // 0) > 0)) | sort_by((if .removable then 0 else 1 end), .path)) as $show
+  | (["Drives this computer sees (from lsblk; no drive was asked anything), USB and removable ones first:",
+      "  " + ("DEVICE" | pad(15)) + ("SIZE" | pad(10)) + ("VIA" | pad(6)) + ("MODEL" | pad(28)) + ("SERIAL" | pad(22)) + "IN USE"]
+     + [$show[] | "  " + (.path | pad(15)) + (.size | dec_bytes | pad(10)) + (.tran | pad(6)) + (.model | pad(28)) + (.serial | pad(22))
+         + (if .system then "HOLDS THE RUNNING SYSTEM" elif (.mounts | length) > 0 then "mounted: \(.mounts | .[0:3] | join(", "))" else "-" end)]
+     + (if $empty > 0 then ["  (\($empty) more without a medium, such as an empty card reader slot, not shown)"] else [] end)
+     + ["", "Check one:  drive_check /dev/sdX --serial SERIAL_ON_ITS_LABEL --size-gb SIZE_ON_ITS_LABEL",
+        "A USB drive's serial above is what its adapter reports; drive_check DEVICE asks the drive itself."])[] | clean;
+JQ
+
+# ---------------------------------------------------------------- plumbing
+die() { # die MESSAGE [EXIT]
+	printf 'drive_check: %s\n' "$1" >&2
+	exit "${2:-3}"
+}
+usage() {
+	cat >&2 <<'EOF'
+usage: drive_check                     list the drives, USB ones first
+       drive_check DEVICE [--serial S] [--model M] [--size-gb N] [--no-selftest] [--no-read] [--type TYPE] [--read-mib N] [--out DIR]
+       drive_check --from-json FILE [--serial S] [--model M] [--size-gb N]
+TYPE is one of: sat sat,12 sat,16 sat,auto scsi nvme auto usbjmicron usbprolific usbsunplus sntjmicron sntasmedia sntrealtek
+EOF
+	exit "${1:-64}"
+}
+bad_usage() { # bad_usage MESSAGE: one line on what is wrong, then the usage, exit 64
+	printf 'drive_check: %s\n' "$1" >&2
+	usage
+}
+need() { # need TOOL
+	command -v "$1" >/dev/null 2>&1 && return 0
+	if ((EUID == 0)) && [[ $1 == jq ]]; then
+		die "jq is not on root's PATH ($PATH). Run drive_check as your user: it raises smartctl and dd with sudo -n itself."
+	fi
+	die "$1 is not installed or not on PATH"
+}
+say() { printf '%s\n' "$*" >&2; }
+# a progress line: rewritten in place on a terminal, else printed when its KEY changes
+progress() { # progress KEY TEXT
+	if [[ -t 2 ]]; then
+		printf '\r%s\033[K' "$2" >&2
+	elif [[ $1 != "${LAST_PROGRESS:-}" ]]; then
+		printf '%s\n' "$2" >&2
+	fi
+	LAST_PROGRESS=$1
+}
+progress_end() {
+	[[ -t 2 && -n ${LAST_PROGRESS:-} ]] && printf '\n' >&2
+	LAST_PROGRESS=''
+}
+# microseconds since 1970 (EPOCHREALTIME uses a dot under LC_ALL=C)
+clock() { printf '%s' "${EPOCHREALTIME/./}"; }
+elapsed() { # elapsed T0: seconds since T0 (a clock value), two decimals
+	local d=$(($(clock) - $1))
+	printf '%d.%02d' $((d / 1000000)) $(((d % 1000000) / 10000))
+}
+safe_name() {
+	local s=${1//[^A-Za-z0-9._-]/_}
+	printf '%s' "${s:0:60}"
+}
+valid_json() { jq -e 'type == "object"' "$1" >/dev/null 2>&1; }
+has_smart_file() { jq -e "$JQ_LIB has_smart(.; kind(.))" "$1" >/dev/null 2>&1; }
+find_smartctl() {
+	local c
+	SMARTCTL=$(command -v smartctl 2>/dev/null) || SMARTCTL=''
+	for c in /usr/sbin/smartctl /usr/bin/smartctl /usr/local/sbin/smartctl; do
+		[[ -z $SMARTCTL && -x $c ]] && SMARTCTL=$c
+	done
+	[[ -n $SMARTCTL ]] || die "smartctl is not installed (looked on PATH, in /usr/sbin, /usr/bin and /usr/local/sbin)"
+}
+type_allowed() { # type_allowed TYPE: true when TYPE is one of TYPE_ALLOWED
+	local t
+	for t in $TYPE_ALLOWED; do [[ $1 == "$t" ]] && return 0; done
+	return 1
+}
+# sudo's own refusals (LC_ALL=C): it did not run the command. Its warnings, such as "unable to resolve
+# host", are not refusals, and the command's own errors are not either.
+sudo_refused() { # sudo_refused FILE
+	local line re='^sudo: (a password is required|a terminal is required|sorry, you must have a tty|no tty present|unable to execute)|^sudo: .*(is not in the sudoers file|command not found)|^Sorry, user .* is not allowed to execute'
+	while IFS= read -r line; do
+		[[ $line =~ $re ]] && return 0
+	done <"$1"
+	return 1
+}
+# as_root SECONDS CMD...: CMD raised with sudo -n (as it is when root), within a time limit, its input from
+# /dev/null and in the foreground of the terminal (so sudo never stops for terminal access and Ctrl-C reaches
+# it); its error output goes to $ERRF; every call and its exit status go to $CMDLOG. A sudo that refuses
+# stops the script.
+as_root() {
+	local secs=$1 rc=0
+	shift
+	printf '%s %s\n' "$(date +%T)" "${RAISE[*]} $*" >>"$CMDLOG"
+	timeout --foreground -k 5 "$secs" "${RAISE[@]}" "$@" 2>"$ERRF" </dev/null || rc=$?
+	printf '    exit %s%s\n' "$rc" "$([[ -s $ERRF ]] && printf '; stderr: %s' "$(head -c 400 "$ERRF" | tr '\n' ' ')")" >>"$CMDLOG"
+	if ((rc != 0 && ${#RAISE[@]} > 0)) && sudo_refused "$ERRF"; then
+		die "sudo did not run ${1##*/}: $(head -n 1 "$ERRF"). Run 'sudo -v' once (it asks for your password), then drive_check again."
+	fi
+	return "$rc"
+}
+
+# BEGIN smartctl commands: the only ones this script sends to a drive (drive_check_test checks this list)
+smart_json() { # smart_json QUERY OUTFILE: one smartctl query on $DEV, JSON into OUTFILE; returns smartctl's exit status
+	local -a opt
+	case $1 in
+	all) opt=(-x) ;;                   # identity, SMART values and logs: reads only
+	progress) opt=(-c) ;;              # capabilities and the self-test execution status: reads only
+	selftest_log) opt=(-l selftest) ;; # the self-test log: reads only
+	short_selftest) opt=(-t short) ;;  # starts the drive's own short self-test; the drive notes its result in its log
+	*) die "internal: unknown smartctl query $1" ;;
+	esac
+	as_root 90 "$SMARTCTL" --json=c "${opt[@]}" "${DTYPE_ARGS[@]}" "$DEV" >"$2"
+}
+# END smartctl commands
+
+usb_json() { # the USB device that $NAME hangs off, as JSON; null when it is not on USB
+	local d iface='' drv=''
+	d=$(readlink -f "/sys/block/$NAME/device" 2>/dev/null) || {
+		echo null
+		return
+	}
+	while [[ $d == /sys/* && ! -r $d/idVendor ]]; do
+		iface=$d
+		d=${d%/*}
+	done
+	if [[ ! -r $d/idVendor ]]; then
+		echo null
+		return
+	fi
+	# $iface is the USB interface the drive sits on; its driver is uas or usb-storage
+	[[ -n $iface && -e $iface/driver ]] && drv=$(basename "$(readlink -f "$iface/driver")")
+	jq -nc --arg v "$(cat "$d/idVendor")" --arg p "$(cat "$d/idProduct" 2>/dev/null)" --arg s "$(cat "$d/speed" 2>/dev/null)" \
+		--arg m "$(cat "$d/manufacturer" 2>/dev/null)" --arg n "$(cat "$d/product" 2>/dev/null)" --arg drv "$drv" \
+		'{vendor_id: $v, product_id: $p, speed_mbps: ($s | tonumber? // null), manufacturer: $m, product: $n, driver: (if $drv == "" then null else $drv end)}'
+}
+pcie_json() { # the PCIe link of an NVMe drive, as JSON; null otherwise
+	local p=/sys/block/$NAME/device/device
+	if [[ $NAME != nvme* || ! -r $p/current_link_speed ]]; then
+		echo null
+		return
+	fi
+	jq -nc --arg s "$(cat "$p/current_link_speed")" --arg w "$(cat "$p/current_link_width" 2>/dev/null)" \
+		--arg ms "$(cat "$p/max_link_speed" 2>/dev/null)" --arg mw "$(cat "$p/max_link_width" 2>/dev/null)" \
+		'{speed: $s, width: $w, max_speed: $ms, max_width: $mw}'
+}
+# true when OUT_ROOT (or its nearest existing parent) lies on a file system of the drive $NAME: the record
+# folder would then be written onto the drive under test
+out_on_drive() {
+	local d=$OUT_ROOT src
+	while [[ ! -e $d ]]; do
+		d=${d%/*}
+		[[ -n $d ]] || d=/
+	done
+	src=$(df --output=source -- "$d" 2>/dev/null | tail -n 1) || return 1
+	[[ $src == /dev/* ]] || return 1
+	lsblk -J -s -o NAME,TYPE -- "$src" 2>/dev/null |
+		jq -e --arg n "$NAME" '[.. | objects | select(.type == "disk") | .name] | index($n) != null' >/dev/null
+}
+
+# ---------------------------------------------------------------- the read sample
+read_at() { # read_at WHERE OFFSET_MIB MIB: one direct read into /dev/null; appends its result to READS
+	local where=$1 off=$2 mib=$3 rc=0 line full='' part='' bytes='' secs='' err=''
+	local re_rec='^([0-9]+)\+([0-9]+) ' re_sum='^([0-9]+) bytes .* copied, ([0-9.]+) s'
+	as_root 120 dd if="$DEV" of=/dev/null bs=1M count="$mib" skip="$off" iflag=direct || rc=$?
+	while IFS= read -r line; do
+		if [[ -z $full && $line =~ $re_rec ]]; then
+			full=${BASH_REMATCH[1]}
+			part=${BASH_REMATCH[2]}
+		fi
+		if [[ $line =~ $re_sum ]]; then
+			bytes=${BASH_REMATCH[1]}
+			secs=${BASH_REMATCH[2]}
+		fi
+		[[ -z $err && $line == dd:* ]] && err=$line
+	done <"$ERRF"
+	((rc == 124 || rc == 137)) && err="no answer within 120 s"
+	READS=$(jq -c --arg where "$where" --argjson off "$off" --argjson mib "$mib" --argjson rc "$rc" \
+		--arg full "$full" --arg part "$part" --arg bytes "$bytes" --arg secs "$secs" --arg err "$err" \
+		'. + [{where: $where, offset_mib: $off, mib: $mib, rc: $rc,
+		  ok: ($rc == 0 and $full == ($mib | tostring) and $part == "0"),
+		  bytes: (if $bytes != "" then ($bytes | tonumber) elif $full != "" then (($full | tonumber) * 1048576) else null end),
+		  seconds: (if $secs != "" then ($secs | tonumber) else null end),
+		  error: (if $err != "" then $err elif $rc == 0 and ($full != ($mib | tostring) or $part != "0") then "only \($full) full MiB of \($mib) came back" else null end),
+		  note: (if $secs == "" then "dd gave no summary line in the expected form" else null end)}]' <<<"$READS")
+	say "  $where: $(jq -r '.[-1] | if .ok then "\(.mib) MiB in \(.seconds // "?") s" else "FAILED: \(.error // "exit status \(.rc)")" end' <<<"$READS")"
+}
+read_samples() { # direct reads at the start, the middle and the end; sets READS (or READ_SKIPPED)
+	local size_b size_mib mib=$READ_MIB
+	size_b=$(jq -r '.lsblk.size // 0' <<<"$HOST")
+	[[ $size_b =~ ^[0-9]+$ ]] || size_b=0
+	size_mib=$((size_b / 1048576))
+	if ((size_mib < 3)); then
+		READ_SKIPPED="the computer sees the drive as smaller than 3 MiB"
+		return
+	fi
+	((mib * 3 <= size_mib)) || mib=$((size_mib / 3))
+	READS='[]'
+	say "read sample: $mib MiB at the start, the middle and the end (direct reads into /dev/null)..."
+	read_at start 0 "$mib"
+	read_at middle $((size_mib / 2 - mib / 2)) "$mib"
+	read_at end $((size_mib - mib)) "$mib"
+}
+
+# ---------------------------------------------------------------- the drive's short self-test
+run_selftest() { # starts the drive's short self-test and waits for it; sets ST_JSON
+	local f=$REC/smart_first.json k state pct left limit poll_min=0 t0 el='0' rc why='' unsupported=false already=false timeout_hit=false sup
+	if ((! DO_SELFTEST)); then
+		ST_JSON='{"wanted": false}'
+		return
+	fi
+	k=$(jq -r "$JQ_LIB kind(.)" "$f" 2>/dev/null) || k=none
+	if ! has_smart_file "$f"; then
+		why="no SMART data came through, so it cannot be started"
+	elif [[ $k == scsi ]]; then
+		why="not run on SCSI or SAS drives: smartctl's JSON does not show their progress"
+		unsupported=true
+	elif [[ $k == ata || $k == nvme ]]; then
+		# only a field that says "no" means no self-test; a missing field means: try (smartctl refuses if it cannot)
+		if [[ $k == ata ]]; then
+			sup=$(jq -r '.ata_smart_data.capabilities.self_tests_supported | if . == null then "unknown" else tostring end' "$f")
+			poll_min=$(jq -r '.ata_smart_data.self_test.polling_minutes.short | if type == "number" then floor else 0 end' "$f")
+		else
+			sup=$(jq -r '.nvme_optional_admin_commands.self_test | if . == null then "unknown" else tostring end' "$f")
+		fi
+		if [[ $sup == false ]]; then
+			why="the drive offers no self-test"
+			unsupported=true
+		fi
+	fi
+	if [[ -n $why ]]; then
+		ST_JSON=$(jq -nc --arg w "$why" --argjson u "$unsupported" '{wanted: true, started: false, why_not: $w, unsupported: $u}')
+		say "self-test: not run: $why"
+		return
+	fi
+	# MY CHOICE: wait up to twice the drive's own figure plus a minute (at least 2, at most 20 minutes);
+	# NVMe gives no figure for its short test, whose duration the NVMe terms put at 2 minutes or less: wait 5
+	if [[ $k == ata ]]; then
+		limit=$((poll_min * 120 + 60))
+		((limit >= 120)) || limit=120
+		((limit <= 1200)) || limit=1200
+	else
+		limit=300
+	fi
+	state=$(jq -r "$JQ_LIB selftest_state(.)" "$f")
+	local start_clock
+	start_clock=$(date +%T)
+	t0=$(clock)
+	if [[ $state == running* ]]; then
+		already=true
+		say "self-test: one is already running in the drive; waiting for it..."
+	else
+		if [[ $k == ata ]]; then
+			say "self-test: starting the drive's short self-test (the drive's own figure: $poll_min min)..."
+		else
+			say "self-test: starting the drive's short self-test (the NVMe terms say 2 min or less)..."
+		fi
+		smart_json short_selftest "$REC/selftest_start.json"
+		rc=$?
+		if ((rc & 7)); then
+			why="smartctl could not start it (exit status $rc$(jq -r '[.smartctl.messages[]?.string] | if length > 0 then ": " + join("; ") else "" end' "$REC/selftest_start.json" 2>/dev/null))"
+			ST_JSON=$(jq -nc --arg w "$why" '{wanted: true, started: false, why_not: $w, unsupported: false}')
+			say "self-test: $why"
+			return
+		fi
+	fi
+	while :; do
+		sleep 5
+		el=$(elapsed "$t0")
+		if [[ $k == ata ]]; then smart_json progress "$REC/selftest_poll.json"; else smart_json selftest_log "$REC/selftest_poll.json"; fi
+		state=$(jq -r "$JQ_LIB selftest_state(.)" "$REC/selftest_poll.json" 2>/dev/null) || state=unknown
+		[[ $state == "done" ]] && break
+		if [[ $state == running* ]]; then
+			pct=${state#running }
+			if [[ $k == ata ]]; then left=$((poll_min * 60 * pct / 100)); else left=$((120 * pct / 100)); fi
+			progress "$pct" "self-test: $pct % to go, about $left s left by the drive's figure ($el s so far)"
+		else
+			progress unknown "self-test: no progress readable this time ($el s so far)"
+		fi
+		if ((${el%.*} >= limit)); then
+			timeout_hit=true
+			break
+		fi
+	done
+	progress_end
+	say "self-test: $(if [[ $timeout_hit == true ]]; then echo "not finished after $el s"; else echo "finished after $el s"; fi)"
+	ST_JSON=$(jq -nc --argjson al "$already" --arg sc "$start_clock" --arg poh "$(jq -r '.power_on_time.hours // empty' "$f")" \
+		--argjson el "$el" --argjson lim "$limit" --argjson to "$timeout_hit" \
+		'{wanted: true, started: true, already_running: $al, start_clock: $sc, poh_start: ($poh | tonumber? // null), seconds: $el, limit_s: $lim, timeout: $to}')
+}
+
+# ---------------------------------------------------------------- the three modes
+show() { # show [RECORD_DIR] < EVIDENCE: print the report (a copy in RECORD_DIR) and exit with the verdict's code
+	local rec=${1:-} ev out v color=false
+	ev=$(cat)
+	[[ -t 1 && -z ${NO_COLOR:-} ]] && color=true
+	out=$(jq -r --argjson color "$color" "$JQ_LIB report(\$color), \"VERDICT=\" + verdict(all_findings(.))" <<<"$ev") ||
+		die "internal: the report could not be made"
+	v=${out##*VERDICT=}
+	printf '%s\n' "${out%$'\n'VERDICT=*}"
+	if [[ -n $rec ]]; then
+		jq -r --argjson color false "$JQ_LIB report(\$color)" <<<"$ev" >"$rec/report.txt"
+		printf '\nRecord: %s\n' "$rec"
+	fi
+	case $v in
+	ACCEPT) exit 0 ;;
+	"LOOK CLOSER") exit 1 ;;
+	REJECT) exit 2 ;;
+	*) die "internal: no verdict" ;;
+	esac
+}
+replay() {
+	[[ -r $FROM_JSON ]] || die "cannot read $FROM_JSON"
+	local ev
+	ev=$(jq -c -s --arg src "$FROM_JSON" --arg serial "$WANT_SERIAL" --arg model "$WANT_MODEL" --arg size "$SIZE_GB" '
+		if length != 1 then error("the file holds \(length) JSON values, not one record") else .[0] end
+		| if type != "object" then error("not a JSON object")
+		  elif has("drive_check") then . + {replayed: $src}
+		  elif has("smartctl") then {drive_check: 1, mode: "replay", replayed: $src, smart: ., smart_first: null}
+		  else error("neither smartctl JSON nor a drive_check evidence file") end
+		| if (.smart != null and (.smart | type) != "object") or (.smart_first != null and (.smart_first | type) != "object")
+		  then error("its smartctl part is not a JSON object") else . end
+		| if $serial != "" then .expect.serial = $serial else . end
+		| if $model != "" then .expect.model = $model else . end
+		| if $size != "" then .expect.size_gb = ($size | tonumber) else . end' "$FROM_JSON" 2>/dev/null) ||
+		die "$FROM_JSON is not one record: neither smartctl's JSON nor a drive_check evidence file, or more than one"
+	show <<<"$ev"
+}
+list_drives() {
+	need lsblk
+	local tree
+	tree=$(lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,MODEL,SERIAL,RM,HOTPLUG,MOUNTPOINTS 2>/dev/null) ||
+		tree=$(lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,MODEL,SERIAL,RM,HOTPLUG,MOUNTPOINT 2>/dev/null) ||
+		die "lsblk could not list the drives"
+	jq -r "$JQ_LIB list_view" <<<"$tree"
+}
+check_device() {
+	local arg=$DEV_ARG lsb type tree mounts stamp model serial newrec t_start t0 t_smart1 t_read=null t_st t_smart2 parts
+	need lsblk
+	need dd
+	need df
+	need timeout
+	[[ -n ${EPOCHREALTIME:-} ]] || die "bash 5 or later is needed"
+	find_smartctl
+	if ((EUID == 0)); then RAISE=(); else
+		need sudo
+		RAISE=(sudo -n)
+	fi
+	[[ $arg == */* ]] || arg=/dev/$arg
+	DEV=$(readlink -f -- "$arg" 2>/dev/null) || DEV=''
+	[[ -n $DEV && -b $DEV ]] || die "no such drive: $DEV_ARG (give /dev/sdX or /dev/nvmeXnY; drive_check alone lists them)"
+	lsb=$(lsblk -J -b -d -o NAME,PATH,SIZE,TYPE,TRAN,MODEL,SERIAL,RM,HOTPLUG,LOG-SEC,PHY-SEC "$DEV" 2>/dev/null) || die "lsblk does not know $DEV"
+	NAME=$(jq -r '.blockdevices[0].name' <<<"$lsb")
+	type=$(jq -r '.blockdevices[0].type' <<<"$lsb")
+	[[ $type == part ]] && die "$DEV is a partition; give the whole drive: /dev/$(lsblk -J -o PKNAME "$DEV" | jq -r '.blockdevices[0].pkname')" 64
+	[[ $type == disk ]] || die "$DEV is a $type, not a drive" 64
+	if out_on_drive; then
+		die "the record folder $OUT_ROOT is on the drive under test ($DEV), and writing it there would write to that drive; give --out on another drive, for example --out /dev/shm/drive_checks" 64
+	fi
+	tree=$(lsblk -J -o NAME,MOUNTPOINTS "$DEV" 2>/dev/null) || tree=$(lsblk -J -o NAME,MOUNTPOINT "$DEV" 2>/dev/null) || tree='{}'
+	mounts=$(jq -c '[.. | objects | (.mountpoints // [.mountpoint]) | .[]? | select(. != null)] | unique' <<<"$tree")
+	HOST=$(jq -c --argjson m "$mounts" --argjson usb "$(usb_json)" --argjson pcie "$(pcie_json)" \
+		'{lsblk: .blockdevices[0], mounts: $m, system: (($m | index("/")) != null), usb: $usb, pcie: $pcie}' <<<"$lsb")
+
+	stamp=$(date +%Y-%m-%d_%H%M%S)
+	REC=$OUT_ROOT/${stamp}_$NAME
+	mkdir -p -- "$REC" || die "cannot create the record folder $REC"
+	CMDLOG=$REC/commands.log
+	ERRF=$REC/last_stderr.txt
+	: >"$CMDLOG"
+	trap 'progress_end; say "drive_check: stopped. Nothing was written to the drive; a self-test it was running ends on its own."; exit 130' INT TERM
+
+	parts="identity, SMART"
+	((DO_READ)) && parts+=", a read sample"
+	((DO_SELFTEST)) && parts+=", the drive's short self-test"
+	say "drive_check $DEV: $parts; nothing is written to it."
+	[[ $(jq -r '.system' <<<"$HOST") == true ]] && say "note: $DEV holds the running system; checking it only reads."
+	as_root 30 "$SMARTCTL" --version >/dev/null || die "smartctl does not run (exit status $?): $(head -n 1 "$ERRF")"
+	t_start=$(clock)
+
+	# 1. identity and health
+	t0=$(clock)
+	say "reading identity and SMART data (smartctl -x)..."
+	smart_json all "$REC/smart_first.json"
+	if [[ -z $SMART_TYPE && $(jq -r '.usb != null' <<<"$HOST") == true ]] && ! has_smart_file "$REC/smart_first.json"; then
+		say "no SMART data through this USB adapter as smartctl recognised it; trying -d sat, the standard SCSI-to-ATA pass-through..."
+		mv -- "$REC/smart_first.json" "$REC/smart_first_auto.json"
+		SMART_TYPE=sat
+		DTYPE_ARGS=(-d sat)
+		smart_json all "$REC/smart_first.json"
+		has_smart_file "$REC/smart_first.json" || say "no SMART data with -d sat either."
+	fi
+	t_smart1=$(elapsed "$t0")
+	model=$(jq -r '(.model_name // .scsi_model_name // .scsi_product // "") | tostring | gsub("^\\s+|\\s+$"; "")' "$REC/smart_first.json" 2>/dev/null) || model=''
+	serial=$(jq -r '(.serial_number // "") | tostring | gsub("^\\s+|\\s+$"; "")' "$REC/smart_first.json" 2>/dev/null) || serial=''
+	[[ -n $model ]] || model=$(jq -r '(.lsblk.model // "unknown_model") | gsub("^\\s+|\\s+$"; "")' <<<"$HOST")
+	[[ -n $serial ]] || serial=$(jq -r '(.lsblk.serial // "unknown_serial") | gsub("^\\s+|\\s+$"; "")' <<<"$HOST")
+	say "  $model, serial $serial"
+	newrec=$OUT_ROOT/${stamp}_$(safe_name "$model")_$(safe_name "$serial")
+	if mv -- "$REC" "$newrec"; then
+		REC=$newrec
+		CMDLOG=$REC/commands.log
+		ERRF=$REC/last_stderr.txt
+	fi
+
+	# 2. the read sample
+	if ((DO_READ)); then
+		t0=$(clock)
+		read_samples
+		t_read=$(elapsed "$t0")
+	else
+		READ_SKIPPED=--no-read
+	fi
+
+	# 3. the drive's short self-test
+	t0=$(clock)
+	run_selftest
+	t_st=$(elapsed "$t0")
+
+	# 4. health again, after the reads and the self-test
+	t0=$(clock)
+	say "reading SMART data again (smartctl -x)..."
+	smart_json all "$REC/smart_last.json"
+	t_smart2=$(elapsed "$t0")
+
+	write_evidence "{\"smart_first\": $t_smart1, \"read\": $t_read, \"selftest\": $t_st, \"smart_last\": $t_smart2, \"total\": $(elapsed "$t_start")}" ||
+		die "internal: the evidence could not be put together (the raw files are in $REC)"
+	show "$REC" <"$REC/evidence.json"
+}
+# write_evidence TIMINGS: $REC/evidence.json, what the verdict is made from, put together from the two SMART reads
+# in $REC and what check_device found (drive_check_test runs it on stand-in files)
+write_evidence() {
+	local first_f=$REC/smart_first.json last_f=$REC/smart_last.json
+	valid_json "$first_f" || first_f=/dev/null
+	valid_json "$last_f" || last_f=/dev/null
+	jq -n --slurpfile first "$first_f" --slurpfile last "$last_f" --argjson host "$HOST" --argjson reads "$READS" \
+		--argjson selftest "$ST_JSON" --arg dev "$DEV" --arg serial "$WANT_SERIAL" --arg model "$WANT_MODEL" --arg size "$SIZE_GB" \
+		--arg dtype "$SMART_TYPE" --arg skipped "$READ_SKIPPED" --argjson timings "$1" \
+		"$JQ_LIB"'
+		($first[0] // null) as $f | ($last[0] // null) as $l
+		| has_smart($f; kind($f)) as $fok | has_smart($l; kind($l)) as $lok
+		| {drive_check: 1, mode: "device", device: $dev, host: $host,
+		   expect: {serial: $serial, model: $model, size_gb: (if $size == "" then null else ($size | tonumber) end)},
+		   smart_type: $dtype, smart_first: $f,
+		   smart: (if $lok or ($fok | not) then ($l // $f) else $f end),
+		   smart_last_failed: (($lok | not) and $fok),
+		   reads: $reads, read_skipped: (if $skipped == "" then null else $skipped end),
+		   selftest: $selftest, timings: $timings}' >"$REC/evidence.json"
+}
+
+# ---------------------------------------------------------------- arguments
+main() {
+	local nopts=0
+	while (($# > 0)); do
+		case $1 in
+		--serial | --model | --type | --read-mib | --out | --from-json | --size-gb)
+			(($# >= 2)) || usage
+			case $1 in
+			--serial)
+				[[ $2 =~ [A-Za-z0-9] ]] || bad_usage "--serial needs the letters and digits printed on the label"
+				WANT_SERIAL=$2
+				;;
+			--model)
+				[[ $2 =~ [A-Za-z0-9] ]] || bad_usage "--model needs the letters and digits printed on the label"
+				WANT_MODEL=$2
+				;;
+			--type)
+				type_allowed "$2" || bad_usage "--type $2 is not one of: $TYPE_ALLOWED (other smartctl types can write to the drive or upset its adapter)"
+				SMART_TYPE=$2
+				;;
+			--read-mib)
+				[[ $2 =~ ^[0-9]+$ ]] || bad_usage "--read-mib needs a whole number of MiB"
+				READ_MIB=$((10#$2))
+				((READ_MIB >= 1 && READ_MIB <= 4096)) || bad_usage "--read-mib must be 1 to 4096"
+				;;
+			--size-gb)
+				[[ $2 =~ ^0*([0-9]{1,7})$ ]] || bad_usage "--size-gb needs a whole number of gigabytes, at most 1000000"
+				SIZE_GB=$((10#${BASH_REMATCH[1]}))
+				((SIZE_GB >= 1 && SIZE_GB <= 1000000)) || bad_usage "--size-gb must be 1 to 1000000"
+				;;
+			--out)
+				OUT_ROOT=$2
+				[[ $OUT_ROOT == /* ]] || OUT_ROOT=$PWD/$OUT_ROOT
+				;;
+			--from-json) FROM_JSON=$2 ;;
+			esac
+			nopts=$((nopts + 1))
+			shift 2
+			;;
+		--no-selftest)
+			DO_SELFTEST=0
+			nopts=$((nopts + 1))
+			shift
+			;;
+		--no-read)
+			DO_READ=0
+			nopts=$((nopts + 1))
+			shift
+			;;
+		-h | --help) usage 0 ;;
+		-*) usage ;;
+		*)
+			[[ -z $DEV_ARG ]] || usage
+			DEV_ARG=$1
+			shift
+			;;
+		esac
+	done
+	[[ -z $SMART_TYPE ]] || DTYPE_ARGS=(-d "$SMART_TYPE")
+	need jq
+	if [[ -n $FROM_JSON ]]; then
+		[[ -z $DEV_ARG ]] || bad_usage "give either a drive or --from-json FILE, not both"
+		replay
+	elif [[ -z $DEV_ARG ]]; then
+		((nopts == 0)) || bad_usage "these options need a drive: drive_check /dev/sdX OPTIONS (drive_check alone lists the drives)"
+		list_drives
+	else
+		check_device
+	fi
+}
+# run when executed; when sourced (drive_check_test does so) only the functions above are defined
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+	main "$@"
+fi
