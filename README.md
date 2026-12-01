@@ -130,7 +130,11 @@ chezmoi init dimitarvp/dotfiles
 chezmoi apply
 ```
 
-A fresh machine needs four programs before the first apply: `chezmoi`, `git`, `rage` and `jq` (the apply merges `~/.claude/settings.json` with jq and stops without it). Debian 13 packages neither chezmoi nor rage. On Arch the age tool is the package `rage-encryption`; the package `rage` is a video player.
+A fresh machine needs five programs before its first apply: `chezmoi`, `git`, an ssh client, `rage` and `jq`. The apply clones one tool from GitHub over ssh, and it merges `~/.claude/settings.json` with jq and stops without it. Debian 13 packages neither chezmoi nor rage. On Arch the ssh client is the package `openssh`, and the age tool is the package `rage-encryption`; the package `rage` is a video player.
+
+The first apply on a fresh machine is `chezmoi apply --exclude=scripts`. The scripts expect the tool chain to be installed already (rustup, pueue, OpenObserve), so the plain `chezmoi apply` follows once it is.
+
+GitHub's ssh host keys ship in `~/.ssh/known_hosts_github`, so a machine that has never met GitHub can clone over ssh. When GitHub replaces a key, replace its line in `private_dot_ssh/known_hosts_github` (GitHub publishes the keys at https://api.github.com/meta, field `ssh_keys`) and apply on every machine.
 
 Encrypted files require the SSH key at `~/.ssh/dotfiles`. After template changes: `chezmoi init && chezmoi apply`.
 
