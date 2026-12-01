@@ -130,6 +130,8 @@ chezmoi init dimitarvp/dotfiles
 chezmoi apply
 ```
 
+A fresh machine needs four programs before the first apply: `chezmoi`, `git`, `rage` and `jq` (the apply merges `~/.claude/settings.json` with jq and stops without it). Debian 13 packages neither chezmoi nor rage. On Arch the age tool is the package `rage-encryption`; the package `rage` is a video player.
+
 Encrypted files require the SSH key at `~/.ssh/dotfiles`. After template changes: `chezmoi init && chezmoi apply`.
 
 Sync across machines:
