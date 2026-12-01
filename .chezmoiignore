@@ -56,6 +56,8 @@ scripts/office_convert
 .config/systemd/user/claude-usage-refresh.timer
 scripts/rfetch
 scripts/roffice
+.config/doc2structure
+scripts/doc2structure
 scripts/research_browser_screen
 scripts/research_browser_paste
 {{ else }}

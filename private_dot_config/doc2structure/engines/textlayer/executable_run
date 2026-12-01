@@ -1,0 +1,110 @@
+#!/usr/bin/python3 -sE
+"""doc2structure engine textlayer: what a PDF's own text layer says, no guessing. poppler's pdftotext -bbox-layout
+gives every block, line and word with its box; each block becomes one paragraph element with its page and box,
+source text_layer. No tables, no headings. A file that is not a PDF, or a PDF without a text layer, fails.
+
+Usage: run --threads N [--pages A-B] OUT_ROOT FILE...
+For each FILE: OUT_ROOT/<file name>/native/bbox.html (pdftotext's output, untouched), elements.jsonl and an empty
+cells.jsonl; on stdout one JSON line per file: {"file", "ok", "seconds", "error"}. pdftotext runs on one
+processor, so N is accepted and not used.
+"""
+import json
+import pathlib
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ElementTree
+
+XHTML = "{http://www.w3.org/1999/xhtml}"
+
+
+class Failure(Exception):
+    pass
+
+
+def convert(path, out, pages):
+    with open(path, "rb") as handle:
+        if b"%PDF-" not in handle.read(1024):
+            raise Failure("not a PDF; textlayer reads only a PDF's text layer")
+    native = out / "native"
+    native.mkdir(parents=True)
+    html = native / "bbox.html"
+    command = ["pdftotext", "-bbox-layout", "-enc", "UTF-8"]
+    first = 1
+    if pages:
+        first = pages[0]
+        command += ["-f", str(pages[0]), "-l", str(pages[1])]
+    run = subprocess.run(command + [str(path), str(html)], capture_output=True, text=True)
+    if run.returncode != 0:
+        said = run.stderr.strip().splitlines()[-1:] or ["nothing"]
+        raise Failure(f"pdftotext ended with code {run.returncode} and said: {said[0]}")
+    try:
+        root = ElementTree.parse(html).getroot()
+    except ElementTree.ParseError as error:
+        raise Failure(f"pdftotext's output is not well-formed XML: {error}") from None
+
+    elements = []
+    words = 0
+    for index, page in enumerate(root.iter(XHTML + "page")):
+        for block in page.iter(XHTML + "block"):
+            lines = []
+            for line in block.iter(XHTML + "line"):
+                texts = [word.text or "" for word in line.iter(XHTML + "word")]
+                words += len(texts)
+                lines.append(" ".join(texts))
+            elements.append({
+                "i": len(elements),
+                "type": "paragraph",
+                "level": None,
+                "text": "\n".join(lines),
+                "page": first + index,
+                "bbox": [float(block.get(k)) for k in ("xMin", "yMin", "xMax", "yMax")],
+                "source": "text_layer",
+                "native": "block",
+            })
+    if words == 0:
+        raise Failure("the PDF has no text layer; textlayer reads only a PDF's text layer")
+    with open(out / "elements.jsonl", "w", encoding="utf-8") as handle:
+        for element in elements:
+            handle.write(json.dumps(element, ensure_ascii=False) + "\n")
+    (out / "cells.jsonl").write_text("", encoding="utf-8")
+
+
+def main(argv):
+    pages = None
+    args = list(argv)
+    while args and args[0].startswith("--"):
+        if len(args) < 2:
+            print(__doc__, file=sys.stderr)
+            return 1
+        key, value = args[0], args[1]
+        del args[:2]
+        if key == "--threads":
+            continue
+        if key == "--pages":
+            first, _, last = value.partition("-")
+            pages = (int(first), int(last))
+            continue
+        print(f"textlayer: unknown option {key}", file=sys.stderr)
+        return 1
+    if len(args) < 2:
+        print(__doc__, file=sys.stderr)
+        return 1
+    root = pathlib.Path(args[0])
+    for name in args[1:]:
+        path = pathlib.Path(name)
+        start = time.monotonic()
+        result = {"file": path.name, "ok": True, "seconds": None, "error": None}
+        try:
+            convert(path, root / path.name, pages)
+        except Failure as error:
+            result.update(ok=False, error=str(error))
+        except OSError as error:
+            result.update(ok=False, error=f"{type(error).__name__}: {error}")
+        result["seconds"] = round(time.monotonic() - start, 3)
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
