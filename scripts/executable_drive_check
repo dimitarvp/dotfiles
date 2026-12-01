@@ -33,8 +33,8 @@
 #
 # Nothing is written to the drive. The only commands sent to it are smartctl -x, -c, -l selftest and
 # -t short (the list between BEGIN and END below; drive_check_test checks it) and dd reads into
-# /dev/null. It runs as the user and raises only smartctl and dd, each with sudo -n; the guided check
-# also runs sudo -n true and sudo -v (the password, asked once), which name no drive.
+# /dev/null. It runs as the user and raises only smartctl and dd, each with sudo -n: it never asks
+# for a password (where sudo wants one, run sudo -v first).
 # Tools: smartctl 7.x, jq, lsblk, dd, df, timeout and the rest of coreutils; bash 5.
 # Exit: 0 ACCEPT, 1 LOOK CLOSER, 2 REJECT, 3 the check could not run (a tool is missing, sudo refuses,
 #       no such drive or file, a file that is not one record), 64 bad usage, 130 stopped (Ctrl-C).
@@ -52,9 +52,8 @@ DEV='' NAME='' REC='' HOST='null' CMDLOG=/dev/null ERRF=/dev/null SMARTCTL='' RE
 STAMP='' MODEL_SEEN='' SERIAL_SEEN='' LIST=0
 RAISE=()
 DTYPE_ARGS=()
-# the guided check: on or off, the stage it is in, the answer given for the label, the device types tried, the answer
-# typed, the drives it may offer
-GUIDED=0 STAGE='' LABEL='' TYPES_TRIED='[]' ANSWER='' CANDS='[]'
+# the guided check: on or off, the stage it is in, the device types tried, the answer typed, the drives it may offer
+GUIDED=0 STAGE='' TYPES_TRIED='[]' ANSWER='' CANDS='[]'
 # the drive's short self-test: whether it may be running inside the drive, the drive's own figure for its duration
 ST_RUNNING=0 ST_FIGURE=''
 # the device types the guided check asks a drive with, in this order, until the drive itself answers (smartctl(8), -d):
@@ -377,15 +376,14 @@ def exit_present($s; $when):
   else implausible("smartctl's exit status\($when)"; $s.smartctl.exit_status; 0; 255) end;
 def id_rules($e):
   serial_of($e) as $sv | model_of($e) as $mv
-  | ($e.expect.serial // "") as $ws | ($e.expect.model // "") as $wm | ($e.expect.label // null) as $lab
-  # the guided check shows the drive's own model, serial and size, and the person at the drive answers whether its
-  # label says the same
-  | (if $lab == "different" then {lvl: "REJECT", tag: "label", txt: "the label does not match what the drive reports", why: "the person checking it found the drive's own model, serial or size different from its label: the wrong drive, or a label that is not its own"}
-     elif $lab == "same" then {lvl: "NOTE", tag: "label", txt: "the label was compared by eye with the drive's own model, serial and size: the same"},
-       (if $sv.v != null and ($sv.drive | not) then {lvl: "LOOK", tag: "identity", txt: "the serial compared with the label is the USB enclosure's answer, not the drive's own", why: "the drive itself reported no serial, so the label was held against the enclosure's"} else empty end),
-       (if $mv.v != null and ($mv.drive | not) then {lvl: "LOOK", tag: "identity", txt: "the model compared with the label is the USB enclosure's answer, not the drive's own", why: "the drive itself reported no model, so the label was held against the enclosure's"} else empty end)
-     else empty end),
-    (if $ws == "" then (if $lab == null then {lvl: "NOTE", tag: "id", txt: "the label was not compared: no --serial was given", why: "give the serial printed on the label to check that this is that drive"} else empty end)
+  | ($e.expect.serial // "") as $ws | ($e.expect.model // "") as $wm | (($e.guided // false) == true) as $gd
+  # the guided check shows the drive's own model, serial and size for a comparison with its label by eye: a serial or
+  # a model that is only the USB enclosure's answer must not pass there as the drive's own
+  | (if $gd and $sv.v != null and ($sv.drive | not) then {lvl: "LOOK", tag: "identity", txt: "the serial shown is the USB enclosure's answer, not the drive's own", why: "the drive itself reported no serial, so its label can only be held against the enclosure's"} else empty end),
+    (if $gd and $mv.v != null and ($mv.drive | not) then {lvl: "LOOK", tag: "identity", txt: "the model shown is the USB enclosure's answer, not the drive's own", why: "the drive itself reported no model, so its label can only be held against the enclosure's"} else empty end),
+    (if $ws == "" then
+       (if $gd then {lvl: "NOTE", tag: "id", txt: "the label was not compared by this check: it showed the drive's own model, serial and size for a comparison by eye"}
+        else {lvl: "NOTE", tag: "id", txt: "the label was not compared: no --serial was given", why: "give the serial printed on the label to check that this is that drive"} end)
      elif $sv.v == null then {lvl: "LOOK", tag: "id", txt: "serial: you gave \($ws), but no serial could be read", why: "the drive's identity is not confirmed"}
      elif ($sv.v | norm) == ($ws | norm) then
        (if $sv.drive then empty
@@ -412,7 +410,7 @@ def capacity_rules($e):
      elif ($c | ok_num(1e9; 1e15)) | not then {lvl: "LOOK", tag: "capacity", txt: "capacity: \($c | tojson) bytes is not a plausible drive size", why: "the record is damaged or the drive reports nonsense; its size is not confirmed"}
      else empty end),
     (if $c != null and ($c | ok_num(0; 1e15)) and $kz != null and $c != $kz then {lvl: "LOOK", tag: "capacity", txt: "capacity: the drive reports \($c | commas) bytes, the computer sees \($kz | commas) bytes", why: "part of the drive is not reachable this way (an adapter's limit or a hidden area), and the read sample did not reach its real end"} else empty end),
-    (if $want == null then (if ($e.expect.label // null) == null then {lvl: "NOTE", tag: "size", txt: "the size was not compared with the label: no --size-gb was given", why: "give the size printed on the label, in GB, to check it"} else empty end)
+    (if $want == null then (if ($e.guided // false) == true then empty else {lvl: "NOTE", tag: "size", txt: "the size was not compared with the label: no --size-gb was given", why: "give the size printed on the label, in GB, to check it"} end)
      elif $good and $c < $want * 1e9 then {lvl: "REJECT", tag: "size", txt: "capacity: the drive reports \($c | commas) bytes (\($c | dec_bytes)), below the \($want) GB you gave", why: "this is not the size on the label: a smaller drive, or one whose capacity was cut"}
      elif $good and $c > $want * 1.2e9 then {lvl: "LOOK", tag: "size", txt: "capacity: the drive reports \($c | commas) bytes (\($c | dec_bytes)), more than 1.2 times the \($want) GB you gave", why: "the size you gave does not fit this drive: a mistyped size, or a label of another drive"}
      elif ($good | not) and $seen != null and $seen < $want * 1e9
@@ -886,8 +884,7 @@ def sees_more: [capture("the drive reports (?<c>[0-9,]+) bytes, the computer see
 def plain($f; $e):
   ($f.txt // "" | clean) as $t | ($f.tag // "") as $g | ($f.lvl // "") as $l
   | def n($re): $t | num_in($re);
-  if $g == "label" then "The label does not match what the drive reports."
-  elif $g == "id" and ($t | test("^the serial changed")) then "The drive gave two different serial numbers during the check."
+  if $g == "id" and ($t | test("^the serial changed")) then "The drive gave two different serial numbers during the check."
   elif $g == "id" or $g == "size" then "The drive does not fit what was typed for its label: \($t)."
   elif $g == "capacity" and ($t | test("reports none")) then "The drive does not report its size."
   elif $g == "capacity" and ($t | test("not a plausible")) then "The drive reports an impossible size."
@@ -898,7 +895,7 @@ def plain($f; $e):
   elif $g == "lost" then "The drive stopped answering at the end of the check."
   elif $g == "nosmart" then "The drive gave no health data."
   elif $g == "scsi_usb" then "The USB enclosure shows only its own view, not the drive's health data."
-  elif $g == "identity" and ($t | test("compared with the label")) then "The drive reports no \([$t | capture("^the (?<w>[a-z]+)") | .w][0] // "serial") of its own: the one compared with the label is the enclosure's."
+  elif $g == "identity" and ($t | test("shown is the USB enclosure")) then "The drive reports no \([$t | capture("^the (?<w>[a-z]+)") | .w][0] // "serial") of its own: the one shown is the enclosure's."
   elif $g == "identity" then "The drive does not report its \($t | sub("^the drive reports no (usable )?"; "") | sub("^serial$"; "serial number"))."
   elif $g == "status" and ($t | test("not reported$")) and limits_blind($e) then "Neither the drive's pass/fail answer nor the limits of its health values came through: a failing value cannot be seen."
   elif $g == "status" and ($t | test("not reported$")) then "The drive's own pass/fail answer did not come through."
@@ -1083,7 +1080,7 @@ def fit_keep($keep; $rest; $room):
 def could_not_text($why; $kind):
   ("COULD NOT CHECK IT: \($why | sub("[.]$"; ""))." | wrap(79; "  "))
   + ["Try these, in this order:"]
-  + (({sudo: ["Run drive_check again and type the password you log in with."],
+  + (({sudo: ["Type sudo -v in this terminal, then the password you log in with.", "Run drive_check again."],
        tool: ["Run drive_check again."],
        folder: ["Free some space in your home folder, or check that it can be written.", "Run drive_check again."],
        card: ["Run drive_check again and pick the drive in the enclosure, not the card."],
@@ -1637,8 +1634,8 @@ check_device() {
 }
 # write_evidence TIMINGS: $REC/evidence.json, what the verdict is made from, put together from the two SMART reads
 # in $REC and what the check found (drive_check_test runs it on stand-in files). A last read that was never made (the
-# guided check stops at a label that does not match, and makes none when the drive itself never answered) is not a
-# failed one. The guided check adds the answer given for the label and the device types tried.
+# guided check makes none when the drive itself never answered) is not a failed one. The guided check adds the
+# device types tried.
 write_evidence() {
 	local first_f=$REC/smart_first.json last_f=$REC/smart_last.json tried=true
 	valid_json "$first_f" || first_f=/dev/null
@@ -1647,13 +1644,12 @@ write_evidence() {
 	jq -n --slurpfile first "$first_f" --slurpfile last "$last_f" --argjson host "$HOST" --argjson reads "$READS" \
 		--argjson selftest "$ST_JSON" --arg dev "$DEV" --arg serial "$WANT_SERIAL" --arg model "$WANT_MODEL" --arg size "$SIZE_GB" \
 		--arg dtype "$SMART_TYPE" --arg skipped "$READ_SKIPPED" --argjson timings "$1" --argjson tried "$tried" \
-		--arg label "$LABEL" --argjson guided "$GUIDED" --argjson types "$TYPES_TRIED" \
+		--argjson guided "$GUIDED" --argjson types "$TYPES_TRIED" \
 		"$JQ_LIB"'
 		($first[0] // null) as $f | ($last[0] // null) as $l
 		| has_smart($f; kind($f)) as $fok | has_smart($l; kind($l)) as $lok
 		| {drive_check: 1, mode: "device", device: $dev, host: $host,
-		   expect: ({serial: $serial, model: $model, size_gb: (if $size == "" then null else ($size | tonumber) end)}
-		     + (if $label == "" then {} else {label: $label} end)),
+		   expect: {serial: $serial, model: $model, size_gb: (if $size == "" then null else ($size | tonumber) end)},
 		   smart_type: $dtype, smart_first: $f,
 		   smart: (if $lok or ($fok | not) then ($l // $f) else $f end),
 		   smart_last_failed: ($tried and ($lok | not) and $fok),
@@ -1708,7 +1704,6 @@ guided() {
 	trap stopped INT TERM
 	tell "drive_check: the guided check of one drive. It only reads from the drive." "Ctrl-C stops it at any time."
 	check_tools
-	guided_sudo
 	pick_drive
 	open_record
 	smartctl_runs
@@ -1721,40 +1716,27 @@ guided() {
 	first_names
 	name_record
 	[[ $answered == true ]] && guided_label
-	if [[ $LABEL == different ]]; then
-		tell "The label does not match: the check stops here."
-		READ_SKIPPED="the label does not match what the drive reports"
-		ST_JSON='{"wanted": true, "started": false, "why_not": "not started: the label does not match what the drive reports", "unsupported": false}'
-	else
-		STAGE=reads
-		tell "" "THE CHECK (nothing is written to the drive)" "Reading at the start, the middle and the end of the drive..."
+	STAGE=reads
+	tell "" "THE CHECK (nothing is written to the drive)" "Reading at the start, the middle and the end of the drive..."
+	t0=$(clock)
+	guided_reads
+	t_read=$(elapsed "$t0")
+	if [[ $answered == true ]]; then
+		STAGE=selftest
 		t0=$(clock)
-		guided_reads
-		t_read=$(elapsed "$t0")
-		if [[ $answered == true ]]; then
-			STAGE=selftest
-			t0=$(clock)
-			run_selftest
-			guided_result_wait
-			t_st=$(elapsed "$t0")
-			t0=$(clock)
-			guided_last_read
-			t_smart2=$(elapsed "$t0")
-		else
-			ST_JSON='{"wanted": true, "started": false, "why_not": "the health data did not come through, so it cannot be started", "unsupported": false}'
-		fi
+		run_selftest
+		guided_result_wait
+		t_st=$(elapsed "$t0")
+		t0=$(clock)
+		guided_last_read
+		t_smart2=$(elapsed "$t0")
+	else
+		ST_JSON='{"wanted": true, "started": false, "why_not": "the health data did not come through, so it cannot be started", "unsupported": false}'
 	fi
 	write_evidence "{\"smart_first\": $t_smart1, \"read\": $t_read, \"selftest\": $t_st, \"smart_last\": $t_smart2, \"total\": $(elapsed "$t_start")}" ||
 		die "internal: the evidence could not be put together (the raw files are in $REC)" 3 tool
 	jq -r --argjson color false "$JQ_LIB report(\$color)" "$REC/evidence.json" >"$REC/report.txt"
 	guided_end
-}
-# before anything else: sudo's password, asked once when sudo needs one
-guided_sudo() {
-	((EUID == 0)) && return
-	sudo -n true 2>/dev/null && return
-	tell "Reading a drive needs administrator rights: type this laptop's password once."
-	sudo -v || die "the laptop did not give administrator rights" 3 sudo
 }
 # CANDS: the drives the guided check may offer, as a JSON array (candidates in the judgment)
 list_candidates() {
@@ -1838,25 +1820,11 @@ guided_first_read() {
 	done
 	return 1
 }
-# THE LABEL: what the drive itself reports, compared by him with its label; shown again with every question; sets LABEL
+# THE LABEL: what the drive itself reports, shown for him to compare with the label printed on it; no question
 guided_label() {
-	STAGE=label
 	tell "" "THE LABEL"
-	while :; do
-		jq -r --argjson host "$HOST" "$JQ_LIB label_lines({smart: ., host: \$host})[]" "$REC/smart_first.json" >&3
-		tell "The serial must be printed on the label, letter for letter."
-		ask "The model and the size must fit. Same? [y/n]"
-		case $ANSWER in
-		y | yes)
-			LABEL=same
-			return
-			;;
-		n | no)
-			LABEL=different
-			return
-			;;
-		esac
-	done
+	jq -r --argjson host "$HOST" "$JQ_LIB label_lines({smart: ., host: \$host})[]" "$REC/smart_first.json" >&3
+	tell "Compare these with the label printed on the drive: the serial letter for letter."
 }
 # the read sample, once, and its speeds in one line
 guided_reads() {
