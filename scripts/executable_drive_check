@@ -54,8 +54,6 @@ RAISE=()
 DTYPE_ARGS=()
 # the guided check: on or off, the stage it is in, the device types tried, the answer typed, the drives it may offer
 GUIDED=0 STAGE='' TYPES_TRIED='[]' ANSWER='' CANDS='[]'
-# the drive's short self-test: whether it may be running inside the drive, the drive's own figure for its duration
-ST_RUNNING=0 ST_FIGURE=''
 # the device types the guided check asks a drive with, in this order, until the drive itself answers (smartctl(8), -d):
 # smartctl's own choice ('': for a USB disk, the type its drive database names for the bridge's USB id; an id the
 # database lacks makes it fail, os_linux.cpp), then SAT, the standard SCSI-to-ATA translation, with its 16-byte command
@@ -1027,13 +1025,9 @@ def counter($f; $e):
   else null end;
 # TAKE IT: the facts a buyer wants at a glance
 def this_check($e):
-  ($e.smart // null) as $s
-  | (if ours($e) and (selftests($s; kind($s))[0].passed // false) then "its own short test passed"
-     elif ($e.selftest.why_not // null) != null then "its own short test was not run"
-     else "its own short test gave no result" end)
-  + "; " + ([($e.reads // [])[] | select(.ok == true and ((.seconds | num) // 0) > 0 and ((.bytes | num) // 0) > 0) | .bytes / .seconds / 1e6 | round] as $sp
-     | if ($sp | length) == 0 then "no read test"
-       else "read at \($sp | length) places, \(if ($sp | min) == ($sp | max) then "\($sp | min)" else "\($sp | min) to \($sp | max)" end) MB/s" end);
+  [($e.reads // [])[] | select(.ok == true and ((.seconds | num) // 0) > 0 and ((.bytes | num) // 0) > 0) | .bytes / .seconds / 1e6 | round] as $sp
+  | if ($sp | length) == 0 then "no read test"
+    else "read at \($sp | length) places, \(if ($sp | min) == ($sp | max) then "\($sp | min)" else "\($sp | min) to \($sp | max)" end) MB/s" end;
 def glance($e):
   ($e.smart // null) as $s | kind($s) as $k | wear($s; $k) as $w | amount($s; $k; "written") as $wr
   | def nr: if . == null then "?" else commas end;
@@ -1078,7 +1072,7 @@ def fit_keep($keep; $rest; $room):
 # rights), tool (a program of the laptop failed), folder (the record folder), card (a memory card or stick was
 # picked), nodata (the drive gave no health data), drive (the drive went away or stopped answering)
 def could_not_text($why; $kind):
-  ("COULD NOT CHECK IT: \($why | sub("[.]$"; ""))." | wrap(79; "  "))
+  ("❓ COULD NOT CHECK IT: \($why | sub("[.]$"; ""))." | wrap(79; "  "))
   + ["Try these, in this order:"]
   + (({sudo: ["Type sudo -v in this terminal, then the password you log in with.", "Run drive_check again."],
        tool: ["Run drive_check again."],
@@ -1095,8 +1089,8 @@ def could_not($why; $kind; $color): could_not($why; $kind; $color; 80);
 # On YOUR CALL every finding whose sentence says do not pay comes first and is never cut.
 def end_screen($color; $cols):
   . as $e | all_findings($e) as $fs | end_kind($e; $fs) as $k | banner_lines($k; $color; $cols) as $b | (21 - ($b | length)) as $room
-  | $b + (if $k == "TAKE IT" then ["TAKE IT: nothing wrong was found. At a glance:"] + glance($e)
-     elif $k == "DO NOT TAKE IT" then ["DO NOT TAKE IT:"]
+  | $b + (if $k == "TAKE IT" then ["✅ TAKE IT: nothing wrong was found. At a glance:"] + glance($e)
+     elif $k == "DO NOT TAKE IT" then ["❌ DO NOT TAKE IT:"]
        + fit([$fs[] | select(.lvl == "REJECT") | ("  - " + (plain(.; $e) // (.txt | clean))) | wrap(79; "    ")]; $room - 1)
      elif $k == "YOUR CALL" then
        [$fs[] | select(.lvl == "LOOK") | {f: ., c: (counter(.; $e) // "Decide by the rest of this list.")}] as $items
@@ -1112,9 +1106,9 @@ def end_screen($color; $cols):
           | .b) as $keep
        | [$items | map(select(.c | refuse | not)) | to_entries[] | .key as $i | .value
           | ("\($nd + $i + 1). " + (plain(.f; $e) // (.f.txt | clean)) | wrap(79; "   ")) + ("   AT THE COUNTER: " + .c | wrap(79; "   "))] as $rest
-       | [if $nd == 0 then "YOUR CALL: nothing forces a refusal, but read each line before you pay:"
-          elif $nd == 1 then "YOUR CALL: line 1 says do not pay; read every line before you decide:"
-          else "YOUR CALL: lines 1 to \($nd) say do not pay; read every line before you decide:" end] as $head
+       | [if $nd == 0 then "⚠️ YOUR CALL: nothing forces a refusal, but read each line before you pay:"
+          elif $nd == 1 then "⚠️ YOUR CALL: line 1 says do not pay; read every line before you decide:"
+          else "⚠️ YOUR CALL: lines 1 to \($nd) say do not pay; read every line before you decide:" end] as $head
        | $head + fit_keep($keep; $rest; $room - ($head | length))
      elif flag($e.host.lsblk.rm) then could_not_text("the drive you picked is a memory card or a stick, not a drive in a USB enclosure"; "card")
      else could_not_text("the drive gave no health data"; "nodata") end);
@@ -1329,24 +1323,10 @@ read_samples() { # direct reads at the start, the middle and the end; sets READS
 }
 
 # ---------------------------------------------------------------- the drive's short self-test
-# selftest_said EVENT [ARG...]: the self-test's lines on the screen, as a DEVICE check and as the guided check say them
+# selftest_said EVENT [ARG...]: the self-test's lines on the screen (a DEVICE check)
 selftest_said() {
 	local e=$1
 	shift
-	if ((GUIDED)); then
-		case $e in
-		not_run) tell "The drive's own short test is not run: $1." ;;
-		waiting) tell "A self-test is already running in the drive (from an earlier check, or started" "elsewhere): waiting for it..." ;;
-		starting) tell "The drive's own short test is running (the drive tests itself)..." ;;
-		no_start) tell "  It did not start." ;;
-		progress) progress "${1:-unknown}" "  waited $(mmss "$3") of the drive's own $ST_FIGURE${1:+; $1 % to go}" ;;
-		end)
-			progress_end
-			if [[ $2 == true ]]; then tell "  it did not finish within $(mmss "$1")."; else tell "  it finished after $(mmss "$1")."; fi
-			;;
-		esac
-		return
-	fi
 	case $e in
 	not_run) say "self-test: not run: $1" ;;
 	waiting) say "self-test: one is already running in the drive; waiting for it..." ;;
@@ -1373,7 +1353,7 @@ selftest_said() {
 }
 run_selftest() { # starts the drive's short self-test and waits for it, or for one already running; sets ST_JSON
 	local f=$REC/smart_first.json k state pct left limit poll_min=0 t0 el='0' rc why=''
-	local unsupported=false already=false timeout_hit=false sup looked misses=0
+	local unsupported=false already=false timeout_hit=false sup
 	if ((! DO_SELFTEST)); then
 		ST_JSON='{"wanted": false}'
 		return
@@ -1414,15 +1394,12 @@ run_selftest() { # starts the drive's short self-test and waits for it, or for o
 	state=$(jq -r "$JQ_LIB selftest_state(.)" "$f")
 	local start_clock
 	start_clock=$(date +%T)
-	if [[ $k == ata ]]; then ST_FIGURE="$poll_min min"; else ST_FIGURE="2 min or less"; fi
 	t0=$(clock)
 	if [[ $state == running* ]]; then
 		already=true
 		selftest_said waiting
 	else
 		selftest_said starting "$k" "$poll_min"
-		# from the moment its start is sent, the test may run inside the drive, whatever smartctl then answers
-		ST_RUNNING=1
 		smart_json short_selftest "$REC/selftest_start.json"
 		rc=$?
 		if ((rc & 7)); then
@@ -1432,20 +1409,10 @@ run_selftest() { # starts the drive's short self-test and waits for it, or for o
 			return
 		fi
 	fi
-	ST_RUNNING=1
 	while :; do
 		sleep 5
 		el=$(elapsed "$t0")
 		if [[ $k == ata ]]; then smart_json progress "$REC/selftest_poll.json"; else smart_json selftest_log "$REC/selftest_poll.json"; fi
-		looked=$?
-		# the guided check stops waiting for a drive that went away, or that three looks in a row could not reach
-		if ((GUIDED)) && { ((looked & 3)) || ! valid_json "$REC/selftest_poll.json"; }; then
-			still_listed || die "the drive went away: its USB enclosure lost contact"
-			misses=$((misses + 1))
-			((misses < 3)) || die "the drive stopped answering during its own short test"
-		else
-			misses=0
-		fi
 		state=$(jq -r "$JQ_LIB selftest_state(.)" "$REC/selftest_poll.json" 2>/dev/null) || state=unknown
 		[[ $state == "done" ]] && break
 		if [[ $state == running* ]]; then
@@ -1460,8 +1427,6 @@ run_selftest() { # starts the drive's short self-test and waits for it, or for o
 			break
 		fi
 	done
-	# a test still running at the time limit keeps running inside the drive
-	[[ $timeout_hit == true ]] || ST_RUNNING=0
 	selftest_said end "$el" "$timeout_hit"
 	ST_JSON=$(jq -nc --argjson al "$already" --arg sc "$start_clock" --arg poh "$(jq -r '.power_on_time.hours // empty' "$f")" \
 		--argjson el "$el" --argjson lim "$limit" --argjson to "$timeout_hit" \
@@ -1687,10 +1652,6 @@ ask() {
 # the drive under check is still there: lsblk still knows it (a drive that went away, or whose enclosure reset, drops
 # out of the list)
 still_listed() { lsblk -J -d -o NAME -- "$DEV" >/dev/null 2>&1; }
-mmss() { # mmss SECONDS: "1 min 05 s"
-	local s=${1%.*}
-	printf '%d min %02d s' $((s / 60)) $((s % 60))
-}
 home_path() { # home_path PATH: PATH with the home folder written as ~
 	local t='~'
 	printf '%s' "${1/#"$HOME"/$t}"
@@ -1721,17 +1682,12 @@ guided() {
 	t0=$(clock)
 	guided_reads
 	t_read=$(elapsed "$t0")
+	# the drive's own self-test is not run: the guided check takes about half a minute
+	ST_JSON='{"wanted": false}'
 	if [[ $answered == true ]]; then
-		STAGE=selftest
-		t0=$(clock)
-		run_selftest
-		guided_result_wait
-		t_st=$(elapsed "$t0")
 		t0=$(clock)
 		guided_last_read
 		t_smart2=$(elapsed "$t0")
-	else
-		ST_JSON='{"wanted": true, "started": false, "why_not": "the health data did not come through, so it cannot be started", "unsupported": false}'
 	fi
 	write_evidence "{\"smart_first\": $t_smart1, \"read\": $t_read, \"selftest\": $t_st, \"smart_last\": $t_smart2, \"total\": $(elapsed "$t_start")}" ||
 		die "internal: the evidence could not be put together (the raw files are in $REC)" 3 tool
@@ -1835,17 +1791,6 @@ guided_reads() {
 	fi
 	jq -r "$JQ_LIB read_summary" <<<"$READS" >&3
 }
-# this check's own short test ended: the drive's record of its tests is looked at once, and when the test's result is
-# not in it yet, the check waits 5 s (a rule of thumb) for a drive that notes the result a moment after it reports the
-# test done; the look is never judged, the last health read after it is
-guided_result_wait() {
-	jq -e '.started == true and .timeout == false' <<<"$ST_JSON" >/dev/null 2>&1 || return 0
-	smart_json selftest_log "$REC/selftest_logged.json"
-	jq -e --argjson st "$ST_JSON" --slurpfile first "$REC/smart_first.json" \
-		"$JQ_LIB ours({selftest: \$st, smart: ., smart_first: \$first[0]})" "$REC/selftest_logged.json" >/dev/null 2>&1 && return 0
-	tell "  its result is not in the drive's record yet: waiting 5 s..."
-	sleep 5
-}
 # the health data read again at the end, once; a drive that answers nothing and is no longer listed went away
 guided_last_read() {
 	STAGE=last_read
@@ -1860,9 +1805,6 @@ record_lines() { # where the record folder is (the long report is report.txt in 
 	else
 		tell "No record folder: no drive was read."
 	fi
-}
-self_test_left() { # the drive's short self-test, when it may still run inside the drive as the check ends
-	((ST_RUNNING)) && tell "The drive's own short test may still run inside it;" "it ends by itself within $ST_FIGURE."
 }
 # the end: one of four banners, the short text under it and the record folder; exit 0 TAKE IT, 1 YOUR CALL,
 # 2 DO NOT TAKE IT, 3 COULD NOT CHECK IT
@@ -1882,7 +1824,7 @@ guided_end() {
 	esac
 }
 # a guided check that could not run (die): the COULD NOT CHECK IT screen with why, what to try by KIND (sudo, tool,
-# folder or drive) and what may still run in the drive; exit 3
+# folder or drive); exit 3
 guided_fail() {
 	local why=$1 color=false
 	progress_end
@@ -1891,18 +1833,14 @@ guided_fail() {
 	[[ -t 3 && -z ${NO_COLOR:-} ]] && color=true
 	tell ""
 	jq -nr --arg why "$why" --arg kind "$2" --argjson color "$color" --argjson cols "$(term_cols)" \
-		"$JQ_LIB could_not(\$why; \$kind; \$color; \$cols)[]" >&3 || tell "COULD NOT CHECK IT: $why"
-	self_test_left
+		"$JQ_LIB could_not(\$why; \$kind; \$color; \$cols)[]" >&3 || tell "❓ COULD NOT CHECK IT: $why"
 	record_lines
 	exit 3
 }
 # Ctrl-C in the guided check: what reached the drive, and what still runs inside it
 guided_stopped() {
 	tell ""
-	if ((ST_RUNNING)); then
-		tell "Stopped. Nothing was written to the drive."
-		self_test_left
-	elif [[ $STAGE == start || $STAGE == pick ]]; then
+	if [[ $STAGE == start || $STAGE == pick ]]; then
 		tell "Stopped. Nothing was sent to any drive."
 	else
 		tell "Stopped. Only reads were sent to the drive; nothing was written to it."
