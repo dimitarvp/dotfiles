@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# drive_check_test [DIR]: acceptance test for drive_check, in three parts.
+# drive_check_test [DIR]: acceptance test for drive_check, in four parts.
 #
 # 1. The judgment. Each case is a record built here (smartctl's JSON, or a drive_check evidence record of a whole
 #    run with its read sample and its self-test) that drive_check judges with --from-json; the test checks the
@@ -12,6 +12,8 @@
 #    record then run on stand-in commands and files. No device is touched.
 # 3. Static. drive_check sends no command to a drive other than smartctl -x, -c, -l selftest and -t short (on one
 #    audited line) and dd reads into /dev/null (every dd), and --type takes only read-only device types.
+# 4. The guided check. drive_check with no arguments runs on stand-ins for lsblk, smartctl, dd, sudo and the terminal;
+#    the test checks its screens, its questions, its end and what reaches the drive.
 # DIR (optional): also judge every *.json in DIR (real records, kept outside the repository): each must get a
 # verdict and show the model, the serial and the firmware its record holds.
 # DRIVE_CHECK=PATH tests another copy; DRIVE_CHECK_TEST_KEEP=1 keeps the scratch folder.
@@ -296,6 +298,39 @@ def ev($s):
      timings: {smart_first: 2.1, read: 2.0, selftest: 125.4, smart_last: 2.2, total: 131.9}};
 # the same for an NVMe drive on its own PCIe link
 def ev_nvme($last): ev(nvme) | .host.lsblk.tran = "nvme" | .host.usb = null | .smart = $last;
+# ---- stand-ins for the guided check: lsblk's tree of a laptop with a card reader (a 461 GB card in one slot, two empty
+# slots), a USB enclosure and an NVMe system drive; every name and serial invented
+def disk($name; $size; $tran; $model; $serial; $rm; $children):
+  {name: $name, path: "/dev/\($name)", size: $size, type: "disk", tran: $tran, model: $model, serial: $serial,
+   rm: $rm, hotplug: ($tran == "usb"), mountpoints: [null], children: $children};
+def part($name; $mount): {name: $name, path: "/dev/\($name)", size: 1048576, type: "part", tran: null, model: null,
+  serial: null, rm: false, hotplug: false, mountpoints: [$mount]};
+def system_drive: disk("nvme0n1"; 256060514304; "nvme"; "EXAMPLE NVMe 256GB"; "TESTSYSTEM001"; false;
+  [part("nvme0n1p1"; "/boot/efi"), part("nvme0n1p2"; "/")]);
+def card: disk("sda"; 461373440000; "usb"; "SD/MMC Reader"; "TESTCARD00001"; true; [part("sda1"; "/run/media/tester/CARD")]);
+def slot($n): disk($n; 0; "usb"; "SD/MMC Reader"; "TESTCARD00001"; true; []);
+def encl: disk("sdd"; 3840755982336; "usb"; "MZ7LH3T8HMLT-00005"; "TESTBRIDGE001"; false; []);
+def tree($d): {blockdevices: $d};
+def laptop: tree([card, slot("sdb"), slot("sdc"), encl, system_drive]);
+# a used 3.84 TB Samsung PM883 in the shape a JMS578 enclosure (USB id 0080:a001) passes a SATA SSD through: exit
+# status 4 (bit 2, from "SCT (Get) Error Recovery Control command failed"; "Pending Defects log not supported" sets no
+# bit), the overall status from smartctl's attribute check ("SMART Status not supported: Incomplete response");
+# counters and serial invented
+def pm883: sm883_a | .model_name = "SAMSUNG MZ7LH3T8HMLT-00005" | .serial_number = "TESTPM8830001"
+  | .firmware_version = "HXT7904Q" | .user_capacity = {blocks: 7501476528, bytes: 3840755982336} | .wwn.id = 4886718350;
+def jms578: {vendor_id: "0080", product_id: "a001", speed_mbps: 5000, manufacturer: "", product: "", driver: "uas"};
+# the same drive read later in the check: its log holds this check's short self-test, passed
+def passed_now($s): $s | ata_log([st("Short offline"; 0; "Completed without error"; ($s.power_on_time.hours % 65536))]);
+# smartctl -c while the drive's self-test runs (status 249: 90 % to go) and after it (0)
+def busy($v): {smartctl: {exit_status: 0}, device: {protocol: "ATA"}, ata_smart_data: {self_test: {status: {value: $v}}}};
+def started: {smartctl: {exit_status: 0}};
+# what smartctl gives when its drive database does not know the USB bridge (os_linux.cpp: no device type), and a
+# bridge that does not pass a device type's commands
+def unknown_bridge: {json_format_version: [1, 0], local_time: when, smartctl: {version: [7, 5], exit_status: 1,
+  messages: [{string: "/dev/sdd: Unknown USB bridge [0x0080:0xa002 (0x101)]", severity: "error"},
+             {string: "Please specify device type with the -d option.", severity: "error"}]}};
+def no_answer: {json_format_version: [1, 0], local_time: when, smartctl: {version: [7, 5], exit_status: 2,
+  messages: [{string: "Read Device Identity failed: scsi error unsupported field in scsi command", severity: "error"}]}};
 JQ
 make() { # make NAME EXPR: write the record EXPR (with the definitions above) to $ROOT/NAME.json
 	if ! jq -n "$FIX $2" >"$ROOT/$1.json" 2>"$ROOT/$1.make.err"; then
@@ -320,6 +355,7 @@ case_() { # case_ NAME EXPR EXIT VERDICT [drive_check options]: build, judge, ch
 	make "$1" "$2" || return
 	local exit=$3 v=$4 n=$1
 	shift 4
+	printf '%s\n' "$@" >"$ROOT/$n.opts"
 	judge "$n" "$@"
 	verdict_is "$exit" "$v"
 }
@@ -422,6 +458,8 @@ case_ cap_string 'ssd | .user_capacity.bytes = "480103981056"' 1 "LOOK CLOSER"
 says '^  LOOK CLOSER  capacity: "480103981056" bytes is not a plausible drive size\.'
 case_ run_capacity 'ev(ssd) | .host.lsblk.size = 480103964672' 1 "LOOK CLOSER"
 says '^  LOOK CLOSER  capacity: the drive reports 480,103,981,056 bytes, the computer sees 480,103,964,672 bytes\.'
+case_ run_capacity_more 'ev(ssd) | .host.lsblk.size = 480103997440' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  capacity: the drive reports 480,103,981,056 bytes, the computer sees 480,103,997,440 bytes\.'
 case_ run_read_skipped_size 'ev(ssd) | .reads = null | .read_skipped = "the computer sees the drive as smaller than 3 MiB"' 1 "LOOK CLOSER"
 says '^  LOOK CLOSER  the read sample was not run: the computer sees the drive as smaller than 3 MiB\.'
 
@@ -649,6 +687,8 @@ case_ run_reads_block_missing 'ev(ssd) | del(.reads) | del(.read_skipped)' 1 "LO
 says '^  LOOK CLOSER  the read sample was not run: the record does not say why\.'
 case_ run_crc_rise 'ev(ssd) | .smart |= setdev(6; 24; 3)' 1 "LOOK CLOSER"
 says '^  LOOK CLOSER  interface CRC errors rose from 0 to 3 during this check\.'
+case_ run_realloc_rise 'ev(ssd) | .smart |= setattr(5; .raw = {value: 3, string: "3"})' 1 "LOOK CLOSER"
+says '^  LOOK CLOSER  reallocated sectors rose from 0 to 3 during this check\. Meaning: the drive got worse while it was being checked\.$'
 case_ run_last_failed 'ev(ssd) | .smart_last_failed = true' 1 "LOOK CLOSER"
 says '^  LOOK CLOSER  the SMART read at the end of the check failed\.'
 case_ run_skipped 'ev(ssd) | .selftest = {wanted: false} | .reads = null | .read_skipped = "--no-read"' 0 ACCEPT
@@ -986,15 +1026,866 @@ every_dd_reads() { # every dd command line writes into /dev/null and names no ot
 }
 check "static: dd is run in one place" test "$(dd_lines | wc -l | tr -d ' ')" = 1
 check "static: every dd writes into /dev/null and nowhere else" every_dd_reads
-check "static: sudo is run as a command in one place, RAISE=(sudo -n)" \
-	test "$(grep -cE '(^|[;&|(]|\$\()[[:space:]]*sudo[[:space:]]' "$ROOT/code.sh")" = 1
-check "static: that place is RAISE=(sudo -n)" has "$ROOT/code.sh" '^[[:space:]]*RAISE=\(sudo -n\)$'
+check "static: sudo is run as a command in three places: RAISE=(sudo -n), and the guided check's sudo -n true and sudo -v" \
+	test "$(grep -cE '(^|[;&|(]|\$\()[[:space:]]*sudo[[:space:]]' "$ROOT/code.sh")" = 3
+check "static: the commands sent to a drive go through RAISE=(sudo -n)" has "$ROOT/code.sh" '^[[:space:]]*RAISE=\(sudo -n\)$'
+check "static: the guided check asks whether sudo needs a password with sudo -n true, which names no drive" \
+	has "$ROOT/code.sh" '^[[:space:]]*sudo -n true 2>/dev/null && return$'
+check "static: the guided check asks for the password with sudo -v, which names no drive" \
+	has "$ROOT/code.sh" '^[[:space:]]*sudo -v \|\| die '
+ladder=$(sed -n "s/^LADDER=(\(.*\))$/\1/p" "$ROOT/code.sh")
+ladder_allowed() { # every device type the guided check tries is smartctl's own choice ('') or one of TYPE_ALLOWED
+	local allowed t
+	allowed=$(sed -n 's/^TYPE_ALLOWED="\(.*\)"$/\1/p' "$ROOT/code.sh")
+	[[ -n $ladder ]] || return 1
+	for t in $ladder; do
+		[[ $t == "''" || " $allowed " == *" $t "* ]] || return 1
+	done
+}
+check "static: the guided check tries only types TYPE_ALLOWED holds (found: $ladder)" ladder_allowed
+check "static: the guided check tries smartctl's own choice, then sat, then sat,12" test "$ladder" = "'' sat sat,12"
 check "static: no tool that writes to drives is named" \
 	lacks "$ROOT/code.sh" '(^|[[:space:];&|(])(wipefs|mkfs|blkdiscard|hdparm|sdparm|sg_[a-z_]+|fio|parted|sgdisk|gdisk|fdisk|sfdisk|shred|blockdev|dmsetup|cryptsetup|nvme[[:space:]]+(format|sanitize|write|dsm|security|fw-|set-feature|create-ns|delete-ns|attach-ns|detach-ns|admin-passthru|io-passthru|reset|subsystem-reset))'
 # shellcheck disable=SC2016
 check "static: nothing is redirected onto a device" lacks "$ROOT/code.sh" '>[[:space:]]*"?(/dev/(sd|nvme|hd|vd)|\$DEV)'
 check "static: --type takes only the read-only device types" \
 	has "$ROOT/code.sh" '^TYPE_ALLOWED="sat sat,12 sat,16 sat,auto scsi nvme auto usbjmicron usbprolific usbsunplus sntjmicron sntasmedia sntrealtek"$'
+
+# ================================================================ 4. the guided check, on stand-ins
+# drive_check with no arguments runs here on stand-ins for lsblk, smartctl, dd, sudo and the terminal: drive_check is
+# sourced, the stand-ins below take the place of those commands, and main runs with no arguments. A case is a folder
+# $GD/NAME that holds what the stand-ins answer:
+#   tree_N.json    lsblk's list of drives at its Nth listing (the highest N below, after that)
+#   Q_TYPE_N.json  smartctl's answer to Q (x: -x, c: -c, log: -l selftest, t: -t short) with -d TYPE (auto: without
+#                  -d) the Nth time it is asked (the highest N below, after that); its exit status is the record's own
+#   raw_Q_TYPE_N   instead of a .json file: bytes printed as they are (a cut-off answer), the exit status in .rc
+#   dd_N.txt       dd's error output at its Nth read, its exit status in dd_N.rc; any other read: 256 MiB at 433 MB/s
+#   dev_gone       while it exists, the drive has gone away: lsblk no longer knows it, dd cannot open it, smartctl
+#                  cannot reach it
+#   hook_X_N.sh    run (sourced) at the Nth call of X (tree, dd, sleep, or Q_TYPE for smartctl), before it answers:
+#                  it can make the drive go away or press Ctrl-C (kill -INT "$BASHPID")
+#   usb.json       the USB enclosure the drive hangs off; sudo: ok (the default), password or refuse;
+#   sudo_expire_after  from the call after that many commands raised with sudo -n, sudo wants a password again
+#   stop_at_sleep  Ctrl-C at that pause; cols: the terminal's width (80 when missing)
+#   answers.txt    the lines typed, one per question; a line "early:KEYS" was typed before the question was shown,
+#                  and a check that throws such keys away never takes them as the answer
+# The screen goes to screen.txt (a typed answer shows after its question, as the terminal echoes it), the exit status
+# to rc.txt, each stand-in's call to calls.txt; the case folder is the home folder, so the record is in drive_checks/.
+GD=$ROOT/guided
+mkdir -p "$GD"
+gcase() { # gcase NAME: a new case, filled by gput and ganswers
+	GC=$GD/$1
+	mkdir -p "$GC"
+}
+gput() { jq -n "$FIX $2" >"$GC/$1" 2>"$GC/make.err" || fail "guided stand-in $GC/$1 could not be built: $(head -n 1 "$GC/make.err")"; }
+ganswers() { printf '%s\n' "$@" >"$GC/answers.txt"; }
+# the hooks' own text: their variables expand when they run, inside the stand-ins
+# shellcheck disable=SC2016
+gone_at() { printf ': >"$C/dev_gone"\n' >"$GC/hook_$1.sh"; } # gone_at X_N: the drive goes away at that call
+# shellcheck disable=SC2016
+ctrl_c_at() { printf 'kill -INT "$BASHPID"\n' >"$GC/hook_$1.sh"; } # ctrl_c_at X_N: Ctrl-C at that call
+guided_run() {                                                     # guided_run NAME [ARGS]: drive_check ARGS (none: the guided check) on the stand-ins of $GD/NAME
+	local C=$GD/$1
+	shift
+	: >"$C/calls.txt"
+	[[ -f $C/answers.txt ]] || : >"$C/answers.txt"
+	# (the sourced drive_check reads these variables and calls these stand-ins; shellcheck cannot see into it)
+	# shellcheck disable=SC2034,SC2329
+	(
+		# the case folder is the home folder: the record folder is ~/drive_checks, as in a real run
+		export HOME=$C
+		# shellcheck disable=SC1090
+		source "$DC"
+		count() { # count KEY: how often KEY was asked so far, this time included
+			local n=1
+			[[ -f $C/n_$1 ]] && n=$(($(cat "$C/n_$1") + 1))
+			echo "$n" >"$C/n_$1"
+			echo "$n"
+		}
+		latest() { # latest PREFIX N: PREFIX N .json, else the highest-numbered such file below N
+			local i=$2
+			while ((i > 0)); do
+				if [[ -f $1$i.json ]]; then
+					echo "$1$i.json"
+					return 0
+				fi
+				i=$((i - 1))
+			done
+			return 1
+		}
+		hook() { # hook KEY N: the case's hook for the Nth call of KEY, run in this shell
+			if [[ -f $C/hook_$1_$2.sh ]]; then
+				# shellcheck disable=SC1090
+				source "$C/hook_$1_$2.sh"
+			fi
+		}
+		lsblk() {
+			printf 'lsblk %s\n' "$*" >>"$C/calls.txt"
+			local last=${!#} n details=false
+			if [[ " $* " == *" -s "* ]]; then
+				echo '{"blockdevices": []}'
+				return 0
+			fi
+			if [[ $last == /dev/* ]]; then
+				# a device lsblk does not know, or no longer: "not a block device", exit status 32, as the real one says
+				if [[ -f $C/dev_gone ]] || ! jq -e --arg d "$last" 'any(.blockdevices[]; .path == $d)' "$C/tree_now.json" >/dev/null; then
+					echo "lsblk: $last: not a block device" >&2
+					return 32
+				fi
+				[[ " $* " == *" -d "* ]] && details=true
+				jq --arg d "$last" --argjson details "$details" \
+					'{blockdevices: [.blockdevices[] | select(.path == $d) | if $details then del(.children) + {"log-sec": 512, "phy-sec": 4096} else . end]}' "$C/tree_now.json"
+				return 0
+			fi
+			n=$(count tree)
+			hook tree "$n"
+			cp "$(latest "$C/tree_" "$n")" "$C/tree_now.json"
+			cat "$C/tree_now.json"
+		}
+		smartctl() {
+			printf 'smartctl %s\n' "$*" >>"$C/calls.txt"
+			[[ $1 == --version ]] && return 0
+			local q='' t=auto f n re=' -d ([^ ]+) '
+			case $2 in
+			-x) q=x ;;
+			-c) q=c ;;
+			-l) q=log ;;
+			-t) q=t ;;
+			esac
+			[[ " $* " =~ $re ]] && t=${BASH_REMATCH[1]}
+			n=$(count "${q}_$t")
+			hook "${q}_$t" "$n"
+			if [[ -f $C/dev_gone ]]; then
+				echo '{"smartctl": {"exit_status": 2, "messages": [{"string": "Smartctl open device: /dev/sdd failed: No such device", "severity": "error"}]}}'
+				return 2
+			fi
+			if [[ -f $C/raw_${q}_${t}_$n ]]; then
+				cat "$C/raw_${q}_${t}_$n"
+				return "$(cat "$C/raw_${q}_${t}_$n.rc" 2>/dev/null || echo 0)"
+			fi
+			if ! f=$(latest "$C/${q}_${t}_" "$n"); then
+				echo '{"smartctl": {"exit_status": 2}}'
+				return 2
+			fi
+			cat "$f"
+			return "$(jq '.smartctl.exit_status // 0' "$f")"
+		}
+		dd() {
+			printf 'dd %s\n' "$*" >>"$C/calls.txt"
+			local n a="$*" mib
+			n=$(count dd)
+			hook dd "$n"
+			mib=${a##*count=}
+			mib=${mib%% *}
+			if [[ -f $C/dev_gone ]]; then
+				printf "dd: failed to open '/dev/sdd': No such file or directory\n" >&2
+				return 1
+			fi
+			if [[ -f $C/dd_$n.txt ]]; then
+				cat "$C/dd_$n.txt" >&2
+				return "$(cat "$C/dd_$n.rc" 2>/dev/null || echo 0)"
+			fi
+			printf '%s+0 records in\n%s+0 records out\n%s bytes (%s MB, %s MiB) copied, 0.62 s, 433 MB/s\n' \
+				"$mib" "$mib" "$((mib * 1048576))" "$((mib * 1048576 / 1000000))" "$mib" >&2
+		}
+		sudo() {
+			printf 'sudo %s\n' "$*" >>"$C/calls.txt"
+			local mode
+			mode=$(cat "$C/sudo" 2>/dev/null || echo ok)
+			if [[ $1 == -v ]]; then
+				if [[ $mode == refuse ]]; then
+					printf 'Sorry, try again.\nsudo: 3 incorrect password attempts\n' >&2
+					return 1
+				fi
+				: >"$C/sudo_given"
+				return 0
+			fi
+			shift
+			if [[ $1 == true ]]; then
+				[[ $mode == ok || -f $C/sudo_given ]] && return 0
+				echo "sudo: a password is required" >&2
+				return 1
+			fi
+			if [[ -f $C/sudo_expire_after ]] && (($(count sudo) > $(cat "$C/sudo_expire_after"))); then
+				echo "sudo: a password is required" >&2
+				return 1
+			fi
+			"$@"
+		}
+		timeout() { # drops --foreground -k 5 SECONDS
+			while [[ $1 == -* ]]; do
+				[[ $1 == -k ]] && shift
+				shift
+			done
+			shift
+			"$@"
+		}
+		usb_json() { cat "$C/usb.json" 2>/dev/null || echo null; }
+		sleep() {
+			local n
+			printf 'sleep %s\n' "$*" >>"$C/calls.txt"
+			n=$(count sleep)
+			hook sleep "$n"
+			if [[ -f $C/stop_at_sleep ]] && ((n >= $(cat "$C/stop_at_sleep"))); then
+				kill -INT "$BASHPID"
+			fi
+			return 0
+		}
+		clock() { printf '%s' $((1700000000000000 + $(count clock) * 3000000)); }
+		on_terminal() { return 0; }
+		term_cols() { cat "$C/cols" 2>/dev/null || echo 80; }
+		drain_input() { # the keys typed before the question was shown are thrown away
+			local n
+			n=$(cat "$C/n_answer" 2>/dev/null || echo 0)
+			while [[ $(sed -n "$((n + 1))p" "$C/answers.txt") == early:* ]]; do
+				n=$((n + 1))
+			done
+			echo "$n" >"$C/n_answer"
+		}
+		answer_line() {
+			local n
+			n=$(count answer)
+			((n <= $(wc -l <"$C/answers.txt"))) || return 1
+			ANSWER=$(sed -n "${n}p" "$C/answers.txt")
+			ANSWER=${ANSWER#early:}
+			printf '%s\n' "$ANSWER"
+		}
+		main "$@"
+	) >"$C/screen.txt" 2>&1
+	echo "$?" >"$C/rc.txt"
+}
+gexit() { check "guided $1: exit $2" test "$(cat "$GD/$1/rc.txt")" = "$2"; }
+gsays() { check "guided $1: says /$2/" has "$GD/$1/screen.txt" "$2"; }
+gsays_not() { check "guided $1: does not say /$2/" lacks "$GD/$1/screen.txt" "$2"; }
+gsent() { check "guided $1: sends /$2/" has "$GD/$1/calls.txt" "$2"; }
+gsent_not() { check "guided $1: does not send /$2/" lacks "$GD/$1/calls.txt" "$2"; }
+gcount() { # gcount NAME N REGEX: N calls match REGEX
+	check "guided $1: $2 calls match /$3/" test "$(grep -cE -- "$3" "$GD/$1/calls.txt")" = "$2"
+}
+greport() { # greport NAME REGEX: the long report in the case's record folder says REGEX
+	local d
+	for d in "$GD/$1"/drive_checks/*/; do
+		check "guided $1: its report.txt says /$2/" has "${d}report.txt" "$2"
+		return
+	done
+	fail "guided $1: no record folder"
+}
+# what the screen showed fits a terminal of 80 columns, and the end screen (from the line before its banner) 24 lines
+fits() {
+	jq -Rse --arg f "$1" 'split("\n") | map(gsub("\u001b\\[[0-9;]*[mK]"; "") | length) | max <= 80' "$GD/$1/screen.txt" >/dev/null || return 1
+	[[ $(sed -n '/^========================================================================$/,$p' "$GD/$1/screen.txt" | wc -l) -le 23 ]]
+}
+gfits() { check "guided $1: fits 80 columns, the end screen 24 lines" fits "$1"; }
+# a healthy drive in a case folder: its first read, its last read with this check's short self-test passed, the
+# self-test's start, its two polls and the look at the drive's record of its tests once it is done (the result is in
+# it), all with -d TYPE (auto: none)
+healthy() { # healthy TYPE EXPR
+	gput "x_$1_1.json" "$2"
+	gput "x_$1_2.json" "passed_now($2)"
+	gput "t_$1_1.json" 'started'
+	gput "c_$1_1.json" 'busy(249)'
+	gput "c_$1_2.json" 'busy(0)'
+	gput "log_$1_1.json" "passed_now($2)"
+}
+
+# ---------------------------------------------------------------- one drive: TAKE IT
+gcase take_it
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers '' y
+guided_run take_it
+gexit take_it 0
+gsays take_it '^WHICH DRIVE$'
+gsays take_it '^  1  /dev/sdd +3\.84 TB +MZ7LH3T8HMLT-00005 +not in use$'
+gsays take_it '^Check this one\? \[Enter = yes, n = no\] $'
+gsays take_it '^  try 1 of 3, smartctl.s own choice: it came through$'
+gsays take_it '^  model    SAMSUNG MZ7LH3T8HMLT-00005$'
+gsays take_it '^  serial   TESTPM8830001$'
+gsays take_it '^  size     3,840 GB \(3\.84 TB\)$'
+gsays take_it '^The serial must be printed on the label, letter for letter\.$'
+gsays take_it '^The model and the size must fit\. Same\? \[y/n\] y$'
+gsays take_it '^  433 MB/s, 433 MB/s, 433 MB/s$'
+gsays take_it '^  waited 0 min 03 s of the drive.s own 2 min; 90 % to go$'
+gsays take_it '^#####  ###  #   # #####     ##### #####$'
+gsays take_it '^TAKE IT: nothing wrong was found\. At a glance:$'
+gsays take_it '^  powered on    26,843 hours \(3\.1 years\)$'
+gsays take_it '^  written       659\.1 GB in its life; wear: 1 % of its rated life used$'
+gsays take_it '^  bad sectors   none \(0 retired, 0 waiting, 0 unreadable\)$'
+gsays take_it '^  this check    its own short test passed; read at 3 places, 433 MB/s$'
+gsays take_it '^Record folder \(the long report is report\.txt there\):$'
+gsays_not take_it '--[a-z]'
+gsays_not take_it 'SMART'
+greport take_it '^  verdict: ACCEPT$'
+greport take_it '^  note         the label was compared by eye with the drive.s own model, serial and size: the same\.$'
+gsent take_it '^smartctl --json=c -t short /dev/sdd$'
+gcount take_it 3 '^dd if=/dev/sdd of=/dev/null '
+gcount take_it 2 '^smartctl --json=c -x /dev/sdd$'
+gcount take_it 1 '^smartctl --json=c -l selftest /dev/sdd$'
+gsays_not take_it 'not in the drive.s record yet'
+gcount take_it 2 '^sleep '
+gfits take_it
+
+# ---------------------------------------------------------------- none plugged in, then it appears
+gcase plug_in_now
+gput tree_1.json 'tree([system_drive])'
+gput tree_3.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers '' y
+guided_run plug_in_now
+gexit plug_in_now 0
+gsays plug_in_now '^No USB drive is plugged in\. Plug the drive in now\.$'
+gsays plug_in_now '^Waiting for it to appear \(looking again every second; Ctrl-C ends\)\.\.\.$'
+gsays plug_in_now '^  1  /dev/sdd '
+gcount plug_in_now 3 '^lsblk -J -b -o NAME,PATH,SIZE,TYPE,TRAN,MODEL,SERIAL,RM,HOTPLUG,MOUNTPOINTS$'
+gsays_not plug_in_now '/dev/nvme0n1'
+gfits plug_in_now
+
+# ---------------------------------------------------------------- several: an empty slot is not listed, a wrong key asks again
+gcase several
+gput tree_1.json 'laptop'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers 5 x 2 y
+guided_run several
+gexit several 0
+gsays several '^  1  /dev/sda +461\.3 GB +SD/MMC Reader +in use: /run/media/tester/CARD$'
+gsays several '^  2  /dev/sdd +3\.84 TB '
+gsays_not several '/dev/sdb|/dev/sdc'
+gsays_not several '^  [0-9]  /dev/nvme0n1'
+check "guided several: a wrong key asks again (the question three times)" \
+	test "$(grep -c '^Type the number of the drive to check \[1-2, 0 = it is not listed\]:' "$GD/several/screen.txt")" = 3
+gsent_not several '^(smartctl|dd) .*/dev/sda'
+gsent several '^smartctl --json=c -x /dev/sdd$'
+gfits several
+
+# ---------------------------------------------------------------- one drive offered and declined: it waits for another
+gcase declined
+gput tree_1.json 'tree([card, system_drive])'
+gput tree_3.json 'tree([card, encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers n 2 y
+guided_run declined
+gexit declined 0
+gsays declined '^Then plug in the drive to check now\.$'
+gsays declined '^  2  /dev/sdd '
+gsent_not declined '^(smartctl|dd) .*/dev/sda'
+
+# ---------------------------------------------------------------- the drive that holds the running system is never offered
+gcase system_drive
+gput tree_1.json 'tree([disk("sde"; 64000000000; "usb"; "LIVE STICK"; "TESTSTICK0001"; true; [part("sde1"; "/")])])'
+gput tree_2.json 'tree([disk("sde"; 64000000000; "usb"; "LIVE STICK"; "TESTSTICK0001"; true; [part("sde1"; "/")]), encl])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers '' y
+guided_run system_drive
+gexit system_drive 0
+gsays system_drive '^No USB drive is plugged in\.'
+gsays_not system_drive '^  [0-9]  /dev/sde'
+gsent_not system_drive '/dev/sde'
+
+# ---------------------------------------------------------------- the label does not match: DO NOT TAKE IT, nothing more is read
+gcase label_no
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers '' n
+guided_run label_no
+gexit label_no 2
+gsays label_no '^The label does not match: the check stops here\.$'
+gsays label_no '^####   ###      #   #  ###  #####     #####  ###  #   # #####     ##### #####$'
+gsays label_no '^DO NOT TAKE IT:$'
+gsays label_no '^  - The label does not match what the drive reports\.$'
+gcount label_no 1 '^smartctl --json=c -x '
+gsent_not label_no '^dd |-t short'
+greport label_no '^  REJECT       the label does not match what the drive reports\.'
+gfits label_no
+
+# ---------------------------------------------------------------- a JMS578 enclosure with a healthy drive: TAKE IT
+gcase jms578
+gput tree_1.json 'laptop'
+gput usb.json 'jms578'
+healthy auto 'pm883'
+ganswers 2 y
+guided_run jms578
+gexit jms578 0
+gsays jms578 '^  try 1 of 3, smartctl.s own choice: it came through$'
+gsays jms578 '^TAKE IT: '
+greport jms578 '^  overall verdict +PASSED, by smartctl.s attribute check \(the drive.s own status did not come through\)$'
+greport jms578 '^  connected through +USB adapter \(no name\) \(USB id 0080:a001\), driver uas, USB link 5000 Mb/s$'
+greport jms578 '^  note         smartctl exit status bit 2: '
+gfits jms578
+
+# ---------------------------------------------------------------- an enclosure that passes nothing until -d sat
+gcase ladder_sat
+gput tree_1.json 'tree([encl, system_drive])'
+gput x_auto_1.json 'unknown_bridge'
+healthy sat 'pm883'
+ganswers '' y
+guided_run ladder_sat
+gexit ladder_sat 0
+gsays ladder_sat '^  try 1 of 3, smartctl.s own choice: nothing came through$'
+gsays ladder_sat '^  try 2 of 3, the standard way \(type sat\): it came through$'
+gsent ladder_sat '^smartctl --json=c -t short -d sat /dev/sdd$'
+gcount ladder_sat 0 '-d sat,12'
+gsays ladder_sat '^TAKE IT: '
+
+# ---------------------------------------------------------------- an enclosure that never passes anything: COULD NOT CHECK IT
+gcase ladder_none
+gput tree_1.json 'tree([encl, system_drive])'
+gput x_auto_1.json 'usb_nosmart'
+gput x_sat_1.json 'no_answer'
+gput x_sat,12_1.json 'no_answer'
+ganswers ''
+guided_run ladder_none
+gexit ladder_none 3
+gsays ladder_none '^  try 3 of 3, the standard way, short form \(type sat,12\): nothing came through$'
+gsays_not ladder_none 'Same\?'
+gsays ladder_none '^ ####  ###  #   # #     ####      #   #  ###  #####$'
+gsays ladder_none '^COULD NOT CHECK IT: the drive gave no health data\.$'
+gsays ladder_none '^  1\. Check that you picked the drive in the enclosure: its size is on the list\.$'
+gsays ladder_none '^  2\. Push the drive fully into the USB enclosure\.$'
+gsays ladder_none '^  3\. Plug the enclosure into another USB port of the laptop\.$'
+gsays ladder_none '^  4\. Run drive_check again\.$'
+gsays ladder_none '^  5\. If it fails again, do not pay: this check cannot vouch for the drive\.$'
+gcount ladder_none 3 '^smartctl --json=c -x '
+gsent_not ladder_none '-t short|usbjmicron|usbprolific|usbsunplus|-d scsi'
+gfits ladder_none
+
+# ---------------------------------------------------------------- sudo asks for a password once / refuses
+gcase sudo_password
+echo password >"$GC/sudo"
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers '' y
+guided_run sudo_password
+gexit sudo_password 0
+gsays sudo_password '^Reading a drive needs administrator rights: type this laptop.s password once\.$'
+gcount sudo_password 1 '^sudo -v$'
+gcase sudo_refuses
+echo refuse >"$GC/sudo"
+gput tree_1.json 'tree([encl, system_drive])'
+guided_run sudo_refuses
+gexit sudo_refuses 3
+gsays sudo_refuses '^COULD NOT CHECK IT: '
+gsays sudo_refuses '^  1\. Run drive_check again and type the password you log in with\.$'
+gsays sudo_refuses '^  2\. If it fails again, do not pay: this check cannot vouch for the drive\.$'
+gsent_not sudo_refuses '^(smartctl|dd|lsblk) '
+gfits sudo_refuses
+
+# ---------------------------------------------------------------- a finding that needs judgment: YOUR CALL with its AT THE COUNTER line
+gcase your_call
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0) | setattr(5; .value = 99 | .raw = {value: 12, string: "12"})'
+ganswers '' y
+guided_run your_call
+gexit your_call 1
+gsays your_call '^#   #  ###  #   # ####       ####  ###  #     #$'
+gsays your_call '^YOUR CALL: nothing forces a refusal, but read each line before you pay:$'
+gsays your_call '^1\. Bad spots the drive has retired and replaced with spare ones: 12\.$'
+gsays your_call '^   AT THE COUNTER: Not a defect by itself, but a reason to pay less\. Above 10:$'
+gfits your_call
+
+# ---------------------------------------------------------------- Ctrl-C while the drive's short self-test runs
+gcase ctrl_c
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+echo 2 >"$GC/stop_at_sleep"
+ganswers '' y
+guided_run ctrl_c
+gexit ctrl_c 130
+gsays ctrl_c '^Stopped\. Nothing was written to the drive\.$'
+gsays ctrl_c '^The drive.s own short test may still run inside it;$'
+gsays ctrl_c '^it ends by itself within 2 min\.$'
+gsays ctrl_c '^What was read so far is in its record folder:$'
+gsays ctrl_c '^  ~/drive_checks/'
+gfits ctrl_c
+
+# ---------------------------------------------------------------- each step is asked once
+# What one more try might show, the end screen tells him to run the check again for, and not to pay if it repeats.
+# The read sample uneven (a 31 s pause, as a JMS578 enclosure pauses under load): three reads, no second pass.
+gcase once_reads_uneven
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+printf '256+0 records in\n256+0 records out\n268435456 bytes (268 MB, 256 MiB) copied, 31.6 s, 8.5 MB/s\n' >"$GC/dd_2.txt"
+ganswers '' y
+guided_run once_reads_uneven
+gexit once_reads_uneven 1
+gcount once_reads_uneven 3 '^dd '
+gsays once_reads_uneven 'AT THE COUNTER: Run the check again; if one place stays slow, do not pay\.$'
+# the last health read gives nothing: two health reads in all, the drive stopped answering
+gcase once_last_read
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput x_auto_2.json 'no_answer'
+ganswers '' y
+guided_run once_last_read
+gexit once_last_read 1
+gcount once_last_read 2 '^smartctl --json=c -x '
+gsays once_last_read '^[0-9]\. The drive stopped answering at the end of the check\.$'
+# the short self-test interrupted by a host reset: started once
+gcase once_selftest
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput x_auto_2.json 'pm883 | .smartctl = ctl(0) | ata_log([st("Short offline"; 32; "Interrupted (host reset)"; .power_on_time.hours)])'
+ganswers '' y
+guided_run once_selftest
+gexit once_selftest 1
+gcount once_selftest 1 '^smartctl --json=c -t short '
+gsays once_selftest '^[0-9]\. The drive.s own short test stopped before its end: Interrupted \(host reset\)\.$'
+gsays once_selftest 'AT THE COUNTER: Push the drive fully in and run the check again; if its test'
+# the self-test refused at its start: asked once
+gcase once_selftest_refused
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput t_auto_1.json '{smartctl: {exit_status: 4}}'
+gput x_auto_2.json 'pm883 | .smartctl = ctl(0)'
+ganswers '' y
+guided_run once_selftest_refused
+gexit once_selftest_refused 1
+gcount once_selftest_refused 1 '^smartctl --json=c -t short '
+gsays once_selftest_refused '^[0-9]\. The drive.s own short test did not start\.$'
+gsays once_selftest_refused 'AT THE COUNTER: Run the check again; if the test does not start again, do$'
+# the first read without the self-test log: asked once, the gap shown with "run the check again"
+gcase once_first_read_gap
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput x_auto_1.json 'pm883 | .smartctl = ctl(0) | del(.ata_smart_self_test_log)'
+ganswers '' y
+guided_run once_first_read_gap
+gexit once_first_read_gap 1
+gcount once_first_read_gap 2 '^smartctl --json=c -x '
+gsays once_first_read_gap '^   AT THE COUNTER: This check.s own test cannot be judged\. Run the check again;$'
+# the test is done, but its result is not in the drive's record yet at the one look: one pause of 5 s, then the one
+# last health read, which holds it
+gcase result_late
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput log_auto_1.json 'pm883 | .smartctl = ctl(0)'
+ganswers '' y
+guided_run result_late
+gexit result_late 0
+gsays result_late '^  its result is not in the drive.s record yet: waiting 5 s\.\.\.$'
+gcount result_late 1 '^smartctl --json=c -l selftest '
+gcount result_late 2 '^smartctl --json=c -x '
+gcount result_late 3 '^sleep 5$'
+
+# ---------------------------------------------------------------- a second run while the first run's self-test still runs
+gcase second_run
+gput tree_1.json 'tree([encl, system_drive])'
+gput x_auto_1.json 'pm883 | .smartctl = ctl(0) | .ata_smart_data.self_test.status = {value: 249, string: "Self-test routine in progress"}'
+gput x_auto_2.json 'passed_now(pm883 | .smartctl = ctl(0))'
+gput c_auto_1.json 'busy(249)'
+gput c_auto_2.json 'busy(0)'
+gput log_auto_1.json 'passed_now(pm883 | .smartctl = ctl(0))'
+ganswers '' y
+guided_run second_run
+gexit second_run 0
+gsays second_run '^A self-test is already running in the drive \(from an earlier check, or started$'
+gsent_not second_run '-t short'
+gsays second_run '^TAKE IT: '
+
+# ---------------------------------------------------------------- what the independent review of the guided check found
+# a failed read next to a slow one: DO NOT TAKE IT, the three places read once
+gcase read_failed_and_slow
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+printf "dd: error reading '/dev/sdd': Input/output error\n12+0 records in\n12+0 records out\n12582912 bytes (13 MB, 12 MiB) copied, 3.1 s, 4.1 MB/s\n" >"$GC/dd_2.txt"
+echo 1 >"$GC/dd_2.rc"
+printf '256+0 records in\n256+0 records out\n268435456 bytes (268 MB, 256 MiB) copied, 31.6 s, 8.5 MB/s\n' >"$GC/dd_3.txt"
+ganswers '' y
+guided_run read_failed_and_slow
+gexit read_failed_and_slow 2
+gcount read_failed_and_slow 3 '^dd '
+gsays read_failed_and_slow '^  - Reading at the middle of the drive failed\.$'
+# pending sectors seen at the first read and gone at the last count at the worse read; the harmless flip of 1 does not
+gcase pending_cleared_ssd
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput x_auto_1.json 'pm883 | .smartctl = ctl(0) | setattr(197; .raw = {value: 8, string: "8"})'
+ganswers '' y
+guided_run pending_cleared_ssd
+gexit pending_cleared_ssd 1
+gsays pending_cleared_ssd '^[0-9]\. Sectors the drive could not read: 8 at a read during the check, 0 at its end$'
+gcase pending_cleared_hdd
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'hdd'
+gput x_auto_1.json 'hdd | setattr(197; .raw = {value: 8, string: "8"})'
+ganswers '' y
+guided_run pending_cleared_hdd
+gexit pending_cleared_hdd 2
+gcase pending_flip
+gput tree_1.json 'tree([encl | .size = 480103981056, system_drive])'
+healthy auto 'ssd | .model_name = "CT2000MX500SSD1" | setattr(197; .name = "Current_Pending_ECC_Cnt")'
+gput x_auto_1.json 'ssd | .model_name = "CT2000MX500SSD1" | setattr(197; .name = "Current_Pending_ECC_Cnt" | .raw = {value: 1, string: "1"})'
+ganswers '' y
+guided_run pending_flip
+gexit pending_flip 0
+# everything the first health read saw reaches the end screen, also with a gap in it (here no self-test log): a FAILED
+# status, another serial, a count that the last read shows lower
+gcase first_failed_status
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput x_auto_1.json 'pm883 | .smartctl = ctl(8) | .smart_status.passed = false | del(.ata_smart_self_test_log)'
+ganswers '' y
+guided_run first_failed_status
+gexit first_failed_status 2
+gsays first_failed_status '^  - The drive reports that it is failing\.$'
+gcase first_other_serial
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput x_auto_1.json 'pm883 | .smartctl = ctl(0) | .serial_number = "TESTOTHER0009" | del(.ata_smart_self_test_log)'
+ganswers '' y
+guided_run first_other_serial
+gexit first_other_serial 1
+gsays first_other_serial '^[0-9]\. The drive gave two different serial numbers during the check\.$'
+gcase first_higher_count
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gput x_auto_1.json 'pm883 | .smartctl = ctl(0) | setattr(5; .raw = {value: 12, string: "12"}) | del(.ata_smart_self_test_log)'
+ganswers '' y
+guided_run first_higher_count
+gexit first_higher_count 1
+gsays first_higher_count '^[0-9]\. Retired bad spots fell from 12 to 0 during the check, which that count'
+# keys typed before a question was shown never answer it; Enter alone does not answer the label question, which shows
+# the label again; at "Check this one?" only Enter, y or n count
+gcase keys_early_label
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers '' early:y n
+guided_run keys_early_label
+gexit keys_early_label 2
+gcase label_enter
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers '' '' y
+guided_run label_enter
+gexit label_enter 0
+check "guided label_enter: Enter asks the label question again" \
+	test "$(grep -c 'Same? \[y/n\]' "$GD/label_enter/screen.txt")" = 2
+check "guided label_enter: the label is shown again with the question" \
+	test "$(grep -c '^  serial   TESTPM8830001$' "$GD/label_enter/screen.txt")" = 2
+gcase wrong_key_one
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers x '' y
+guided_run wrong_key_one
+gexit wrong_key_one 0
+check "guided wrong_key_one: a wrong key at 'Check this one?' asks again" \
+	test "$(grep -c '^Check this one? \[Enter = yes, n = no\]' "$GD/wrong_key_one/screen.txt")" = 2
+gcase early_enter_card
+gput tree_1.json 'tree([card, system_drive])'
+gput tree_3.json 'tree([card, encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ganswers early: n 2 y
+guided_run early_enter_card
+gexit early_enter_card 0
+gsent_not early_enter_card '^(smartctl|dd) .*/dev/sda'
+# YOUR CALL: the findings whose sentence says do not pay come first and are never cut; the list fits the screen
+gcase your_call_long
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0) | setattr(5; .raw = {value: 5, string: "5"}) | setattr(179; .raw = {value: 2, string: "2"})
+  | setattr(181; .raw = {value: 2, string: "2"}) | setattr(182; .raw = {value: 2, string: "2"}) | setattr(183; .raw = {value: 2, string: "2"})'
+gput x_auto_1.json 'pm883 | .smartctl = ctl(0) | setattr(5; .raw = {value: 3, string: "3"}) | setattr(179; .raw = {value: 2, string: "2"})
+  | setattr(181; .raw = {value: 2, string: "2"}) | setattr(182; .raw = {value: 2, string: "2"}) | setattr(183; .raw = {value: 2, string: "2"})'
+ganswers '' y
+guided_run your_call_long
+gexit your_call_long 1
+gsays your_call_long '^YOUR CALL: line 1 says do not pay; read every line before you decide:$'
+gsays your_call_long '^1\. Retired bad spots rose from 3 to 5 while the drive was being checked\.$'
+gsays your_call_long '^   AT THE COUNTER: Do not pay: the drive got worse while it was being checked\.$'
+gsays your_call_long '^  \.\.\. and [0-9]+ more: see report\.txt\.$'
+gfits your_call_long
+# more do-not-pay findings than fit one by one (eight earlier self-tests failed): those with one sentence share it, each
+# is shown, and the screen fits
+gcase your_call_refusals
+gput tree_1.json 'tree([encl, system_drive])'
+# $i is jq's, not the shell's
+# shellcheck disable=SC2016
+healthy auto 'pm883 | .smartctl = ctl(128) | ata_log([st("Short offline"; 0; "Completed without error"; 26500)]
+  + [range(0; 8) as $i | st("Short offline"; 116; "Completed: read failure"; 26100 - $i * 1000)])'
+ganswers '' y
+guided_run your_call_refusals
+gexit your_call_refusals 1
+gsays your_call_refusals '^YOUR CALL: lines 1 to 8 say do not pay; read every line before you decide:$'
+gsays your_call_refusals '^1\. An earlier self-test of the drive failed, at hour 26100\.$'
+gsays your_call_refusals '^8\. An earlier self-test of the drive failed, at hour 19100\.$'
+gsays your_call_refusals '^   AT THE COUNTER \(lines 1 to 8\): Do not pay, unless the seller is there and$'
+check "guided your_call_refusals: the sentence they share is shown once" \
+	test "$(grep -c 'AT THE COUNTER' "$GD/your_call_refusals/screen.txt")" = 1
+gfits your_call_refusals
+# the drive's pass/fail answer and every limit of its health values missing: the screen says so, and no "take it"
+gcase status_blind
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(4) | del(.smart_status) | .ata_smart_attributes.table |= map(del(.thresh, .when_failed)) | setattr(180; .value = 1)'
+ganswers '' y
+guided_run status_blind
+gexit status_blind 1
+gsays status_blind '^1\. Neither the drive.s pass/fail answer nor the limits of its health values$'
+gsays status_blind '^   AT THE COUNTER: Do not pay: with no pass/fail answer and no limits, a$'
+gsays_not status_blind '[Tt]ake it'
+# every guided screen reaches the terminal, also while a smartctl call sends its output into a file
+gcase sudo_expires
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+echo 1 >"$GC/sudo_expire_after"
+ganswers ''
+guided_run sudo_expires
+gexit sudo_expires 3
+gsays sudo_expires '^COULD NOT CHECK IT: the laptop did not give administrator rights\.$'
+gcase sudo_refuses_version
+gput tree_1.json 'tree([encl, system_drive])'
+echo 0 >"$GC/sudo_expire_after"
+ganswers ''
+guided_run sudo_refuses_version
+gexit sudo_refuses_version 3
+gsays sudo_refuses_version '^COULD NOT CHECK IT: the laptop did not give administrator rights\.$'
+gcase ctrl_c_in_smartctl
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+ctrl_c_at t_auto_1
+ganswers '' y
+guided_run ctrl_c_in_smartctl
+gexit ctrl_c_in_smartctl 130
+gsays ctrl_c_in_smartctl '^Stopped\. Nothing was written to the drive\.$'
+gsays ctrl_c_in_smartctl '^The drive.s own short test may still run inside it;$'
+# a drive that goes away ends in COULD NOT CHECK IT at once: at the reads, at the first health read, in the self-test
+gcase gone_at_reads
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gone_at dd_1
+ganswers '' y
+guided_run gone_at_reads
+gexit gone_at_reads 3
+gsays gone_at_reads '^COULD NOT CHECK IT: the drive went away: its USB enclosure lost contact\.$'
+gsays_not gone_at_reads 'Reading at the (start|middle|end) of the drive failed'
+gfits gone_at_reads
+gcase gone_at_first_read
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gone_at x_auto_1
+ganswers ''
+guided_run gone_at_first_read
+gexit gone_at_first_read 3
+gsays gone_at_first_read '^COULD NOT CHECK IT: the drive went away: its USB enclosure lost contact\.$'
+gfits gone_at_first_read
+gcase gone_in_selftest
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+gone_at c_auto_1
+ganswers '' y
+guided_run gone_in_selftest
+gexit gone_in_selftest 3
+gsays gone_in_selftest '^COULD NOT CHECK IT: the drive went away: its USB enclosure lost contact\.$'
+gsays gone_in_selftest '^The drive.s own short test may still run inside it;$'
+gcount gone_in_selftest 1 '^smartctl --json=c -c '
+gfits gone_in_selftest
+# the steps of COULD NOT CHECK IT fit its cause: the record folder, a memory card picked by its number
+gcase folder_cannot
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+: >"$GC/drive_checks"
+ganswers ''
+guided_run folder_cannot
+gexit folder_cannot 3
+gsays folder_cannot '^  1\. Free some space in your home folder, or check that it can be written\.$'
+gcase card_picked
+gput tree_1.json 'laptop'
+gput x_auto_1.json 'no_answer'
+gput x_sat_1.json 'no_answer'
+gput x_sat,12_1.json 'no_answer'
+ganswers 1
+guided_run card_picked
+gexit card_picked 3
+gsays card_picked 'the drive you picked is a memory card or a stick'
+gsays card_picked '^  1\. Run drive_check again and pick the drive in the enclosure, not the card\.$'
+# after "n", the same drive unplugged and plugged in again under the same name is seen
+gcase replug_after_n
+gput tree_1.json 'tree([encl, system_drive])'
+gput tree_2.json 'tree([system_drive])'
+gput tree_3.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+echo 6 >"$GC/stop_at_sleep"
+ganswers n '' y
+guided_run replug_after_n
+gexit replug_after_n 0
+# a drive that gives no serial of its own: the label was held against the enclosure's, so never TAKE IT
+gcase no_own_serial
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0) | .serial_number = ""'
+ganswers '' y
+guided_run no_own_serial
+gexit no_own_serial 1
+gsays no_own_serial '^  serial   TESTBRIDGE001   \(the USB enclosure.s answer, not the drive.s\)$'
+gsays no_own_serial '^[0-9]\. The drive reports no serial of its own: the one compared with the label is'
+# a terminal narrower than the large letters gets the banner's words alone
+gcase narrow_banner
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+echo 60 >"$GC/cols"
+ganswers '' n
+guided_run narrow_banner
+gexit narrow_banner 2
+gsays narrow_banner '^DO NOT TAKE IT$'
+check "guided narrow_banner: the end screen fits 60 columns" \
+	test "$(sed -n '/^=====/,$p' "$GD/narrow_banner/screen.txt" | sed '/^  ~/d' | awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }')" -le 60
+# a last health read cut off in the middle of its answer: the drive stopped answering, said on the screen, read once
+gcase last_read_lost
+gput tree_1.json 'tree([encl, system_drive])'
+healthy auto 'pm883 | .smartctl = ctl(0)'
+printf '{"smartctl": {"exit_st' >"$GC/raw_x_auto_2"
+echo 2 >"$GC/raw_x_auto_2.rc"
+ganswers '' y
+guided_run last_read_lost
+gexit last_read_lost 1
+gcount last_read_lost 2 '^smartctl --json=c -x '
+gsays last_read_lost '^[0-9]\. The drive stopped answering at the end of the check\.$'
+
+# ---------------------------------------------------------------- the list, and no terminal
+gcase list
+gput tree_1.json 'laptop'
+guided_run list --list
+gexit list 0
+gsays list '^Drives this computer sees '
+gsays list '^  /dev/sdd '
+bash "$DC" </dev/null >"$ROOT/no_terminal.out" 2>&1
+check "guided: without a terminal it stops (exit 64)" test "$?" = 64
+check "guided: without a terminal one line names drive_check --list" has "$ROOT/no_terminal.out" 'drive_check --list'
+
+# ---------------------------------------------------------------- every finding has its plain line and every LOOK CLOSER its AT THE COUNTER line
+# Every judgment case above (one record per rule) and the record of every guided case is judged again here, with its
+# options, and each REJECT or LOOK CLOSER finding must have a plain line for the guided screens, each LOOK CLOSER
+# finding an AT THE COUNTER line.
+JQL=$(
+	# shellcheck disable=SC1090
+	source "$DC"
+	printf '%s' "$JQ_LIB"
+)
+: >"$ROOT/finding_lines.tsv"
+for f in "$ROOT"/*.json "$GD"/*/drive_checks/*/evidence.json; do
+	[ -e "$f" ] || continue
+	name=$(basename "$f" .json)
+	[ "$name" = evidence ] && name=guided_$(basename "$(dirname "$(dirname "$(dirname "$f")")")")
+	o_serial='' o_model='' o_size=''
+	if [ -f "${f%.json}.opts" ]; then
+		o_serial=$(sed -n '/^--serial$/{n;p;}' "${f%.json}.opts")
+		o_model=$(sed -n '/^--model$/{n;p;}' "${f%.json}.opts")
+		o_size=$(sed -n '/^--size-gb$/{n;p;}' "${f%.json}.opts")
+	fi
+	jq -r -s --arg serial "$o_serial" --arg model "$o_model" --arg size "$o_size" --arg case "$name" "$JQL"'
+		.[0] | replay_record("test"; $serial; $model; $size) as $e
+		| all_findings($e)[] | select(.lvl != "NOTE")
+		| [$case, .lvl, .tag, (plain(.; $e) // "NONE"), (if .lvl == "LOOK" then (counter(.; $e) // "NONE") else "-" end), (.txt | clean)]
+		| @tsv' "$f" >>"$ROOT/finding_lines.tsv" 2>>"$ROOT/finding_lines.err"
+done
+check "guided: the findings of the judgment cases were listed ($(wc -l <"$ROOT/finding_lines.tsv" | tr -d ' ') lines)" \
+	test "$(wc -l <"$ROOT/finding_lines.tsv" | tr -d ' ')" -gt 100
+check "guided: the error log's line gives the age of its newest error" \
+	has "$ROOT/finding_lines.tsv" $'^errlog_entries\tLOOK\terrlog\tErrors in the drive.s log: 2; the newest 1,669 hours of use ago: unreadable data \\(UNC\\)\.\tUnreadable data \\(UNC\\) is in its log: do not pay\.\t'
+check "guided: a laptop that sees more of the drive than the drive reports is not called a hidden part" \
+	has "$ROOT/finding_lines.tsv" $'^run_capacity_more\tLOOK\tcapacity\tThe laptop sees more of the drive than the drive reports: its size does not add up\.\tDo not pay: '
+check "guided: no AT THE COUNTER sentence says take it" lacks "$ROOT/finding_lines.tsv" $'\tLOOK\t[^\t]*\t[^\t]*\t[^\t]*[Tt]ake it'
+check "guided: every AT THE COUNTER sentence that says to run the check again also says whether to pay" \
+	jq -Rse 'split("\n") | map(select(. != "") | split("\t") | select(.[1] == "LOOK") | .[4])
+		| all(.[]; (test("[Rr]un the check again") | not) or test("do not pay|pay only if"))' "$ROOT/finding_lines.tsv"
+check "guided: every REJECT and LOOK CLOSER finding has a plain line" lacks "$ROOT/finding_lines.tsv" $'^[^\t]*\t[^\t]*\t[^\t]*\tNONE\t'
+check "guided: every LOOK CLOSER finding has an AT THE COUNTER line" lacks "$ROOT/finding_lines.tsv" $'\tLOOK\t[^\t]*\t[^\t]*\tNONE\t'
 
 # ---------------------------------------------------------------- real records (optional)
 if [ -n "$REAL_DIR" ]; then
