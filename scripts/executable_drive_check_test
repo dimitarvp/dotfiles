@@ -1066,7 +1066,7 @@ check "static: --type takes only the read-only device types" \
 #   answers.txt    the lines typed, one per question; a line "early:KEYS" was typed before the question was shown,
 #                  and a check that throws such keys away never takes them as the answer
 # The screen goes to screen.txt (a typed answer shows after its question, as the terminal echoes it), the exit status
-# to rc.txt, each stand-in's call to calls.txt; the case folder is the home folder, so the record is in drive_checks/.
+# to rc.txt, each stand-in's call to calls.txt; the case folder stands in for the home folder, so the record is in its drive_checks/.
 GD=$ROOT/guided
 mkdir -p "$GD"
 gcase() { # gcase NAME: a new case, filled by gput and ganswers
@@ -1088,10 +1088,15 @@ guided_run() {                                                     # guided_run 
 	# (the sourced drive_check reads these variables and calls these stand-ins; shellcheck cannot see into it)
 	# shellcheck disable=SC2034,SC2329
 	(
-		# the case folder is the home folder: the record folder is ~/drive_checks, as in a real run
-		export HOME=$C
 		# shellcheck disable=SC1090
 		source "$DC"
+		# the case folder stands in for the home folder: the record folder is its drive_checks, shown as ~/drive_checks.
+		# HOME itself stays as it is: a tool started through a version manager's shim (jq under mise) needs the real one
+		OUT_ROOT=$C/drive_checks
+		home_path() {
+			local t='~'
+			printf '%s' "${1/#"$C"/$t}"
+		}
 		count() { # count KEY: how often KEY was asked so far, this time included
 			local n=1
 			[[ -f $C/n_$1 ]] && n=$(($(cat "$C/n_$1") + 1))
