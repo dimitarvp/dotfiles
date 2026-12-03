@@ -2,9 +2,9 @@
 # ghostty_font_size and ghostty_adjust_cell_height can be set in ~/.config/chezmoi/chezmoi.toml under [data]
 font-family = JuliaMono
 font-style = Light
-font-style-bold = Bold
+font-style-bold = Regular
 font-style-italic = LightItalic
-font-style-bold-italic = BoldItalic
+font-style-bold-italic = RegularItalic
 font-size = {{ index . "ghostty_font_size" | default 18 }}
 adjust-cell-height = {{ index . "ghostty_adjust_cell_height" | default 0 }}
 
