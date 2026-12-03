@@ -154,6 +154,14 @@ btop = "latest"
 # their names (hence the explicit asset) and the macOS one is arm64 only, so brew keeps it on the Mac
 "github:wez/atomicparsley" = { version = "latest", asset_pattern = "AtomicParsleyLinux.zip" }
 {{- end }}
+{{- if eq .distro "arch" }}
+# PostgreSQL's own client programs (psql, pg_dump, pg_restore, createdb) at the major version
+# of the development database, which runs in Docker on the Arch machines. Built from
+# PostgreSQL's source: Arch's package is one major version behind and pg_dump refuses a newer
+# server; mise's ready-made build (conda) brings 107 programs along, its own openssl, clear
+# and zstd among them, and those would shadow the system's in a shell with mise activated.
+"vfox:jdx/vfox-postgres" = "19"
+{{- end }}
 {{- if eq .chezmoi.os "darwin" }}
 # brew exodus (Intel = Homebrew tier 3, every bump compiles): Go/Rust CLIs come
 # from release binaries (aqua/ubi), Python CLIs from uv-managed venvs (pipx
