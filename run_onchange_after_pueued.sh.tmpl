@@ -3,7 +3,7 @@
 : # pueue daemon — workstations only, no-op on the server
 {{ else -}}
 #!/bin/bash
-# Arms the pueue daemon as a login service and creates its two groups in the
+# Arms the pueue daemon as a login service and creates its groups in the
 # daemon's state. Re-runs whenever one of its pieces changes (hashes baked in
 # below); a changed piece restarts the daemon.
 # config:  {{ include "private_dot_config/pueue/pueue.yml" | sha256sum }}
@@ -47,5 +47,7 @@ ensure_group() {
 }
 ensure_group heavy 1
 ensure_group light 3
+# precommit: the pre-commit check chains of a repository, two side by side
+ensure_group precommit 2
 echo "pueued: groups $(pueue group --json | jq -c 'map_values(.parallel_tasks)')"
 {{ end -}}
