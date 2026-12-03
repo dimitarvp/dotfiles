@@ -46,7 +46,7 @@ Modular config split across `~/.zsh/`. No plugin framework: the plugins are vend
 
 ## Terminal emulators and multiplexer
 
-Kitty, Alacritty and Ghostty configs, all templated for per-machine font size. Font: UbuntuMono Nerd Font. Color scheme: Dracula-inspired.
+Kitty, Alacritty and Ghostty configs, all templated for per-machine font size. Font: JuliaMono Light in Ghostty (chezmoi fetches JuliaMono and Myna from their upstream releases on every machine with a screen), UbuntuMono Nerd Font in Kitty and Alacritty. Color scheme: Dracula-inspired.
 
 | Program | Config format |
 |----------|--------------|

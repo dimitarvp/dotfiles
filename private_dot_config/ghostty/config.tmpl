@@ -1,10 +1,10 @@
 # Font configuration
 # ghostty_font_size and ghostty_adjust_cell_height can be set in ~/.config/chezmoi/chezmoi.toml under [data]
-font-family = UbuntuMono Nerd Font Mono
-font-style = Regular
+font-family = JuliaMono
+font-style = Light
 font-style-bold = Bold
-font-style-italic = Italic
-font-style-bold-italic = Bold Italic
+font-style-italic = LightItalic
+font-style-bold-italic = BoldItalic
 font-size = {{ index . "ghostty_font_size" | default 18 }}
 adjust-cell-height = {{ index . "ghostty_adjust_cell_height" | default 0 }}
 
@@ -59,8 +59,7 @@ scrollback-limit-bytes = 1000000000
 # Mouse wheel and trackpad, every OS and device: scroll what the OS reports.
 # Ghostty's defaults: discrete:3 = three times each wheel notch; precision:1 with
 # Ghostty's own 2x on macOS = one line per cell height of finger travel.
-# precision = font size / 15 = one line per 15 points of travel on a 2x display
-# (this font's line height is exactly 1 em).
+# precision = font size / 15 = one line per 15 points of travel on a 2x display.
 mouse-scroll-multiplier = precision:{{ printf "%.4f" (divf (index . "ghostty_font_size" | default 18) 15.0) }},discrete:1
 
 # Copy on select: the system clipboard, and on Linux the selection too

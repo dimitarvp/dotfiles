@@ -42,3 +42,25 @@
     executable = true
 
 {{- end }}
+{{- if and (ne .role "server") (index . "has_gui") (not (index . "is_wsl")) }}
+{{-   $fonts := ".local/share/fonts" }}
+{{-   if eq .chezmoi.os "darwin" }}
+{{-     $fonts = "Library/Fonts" }}
+{{-   end }}
+
+# Fonts for every machine with a screen, taken from their upstream releases (no
+# distribution packages them); the version sits in the URL and the checksum pins
+# the bytes, bump both by hand.
+# JuliaMono — Ghostty's font, all 14 faces; the archive's web fonts stay out.
+["{{ $fonts }}/JuliaMono"]
+    type = "archive"
+    url = "https://github.com/cormullion/juliamono/releases/download/v0.63.2/JuliaMono.tar.gz"
+    include = ["*.ttf"]
+    checksum.sha256 = "ef2b1c589bfe9703f89666f3a17d9a647e37672c33d25921a419fabd3d8c498e"
+# Myna — one file.
+["{{ $fonts }}/Myna.otf"]
+    type = "file"
+    url = "https://github.com/sayyadirfanali/Myna/releases/download/v1.0.0/Myna.otf"
+    checksum.sha256 = "0f09d4353fcb45a5a29c28005f7c1334587da23005c056d611a8b1014d890530"
+
+{{- end }}
