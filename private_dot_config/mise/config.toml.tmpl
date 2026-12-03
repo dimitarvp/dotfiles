@@ -88,7 +88,11 @@ peco = "latest"
 "github:nats-io/nats-server" = "latest"
 "github:nats-io/natscli" = "latest"
 {{- if ne .role "server" }}
-node = "latest"
+# node: the newest for the tools, then the exact versions that repositories pin in their
+# .nvmrc; those repositories run their package manager under `mise exec node@<pin>`. Named
+# here so that every dev machine has them and the converge's prune keeps them; when a
+# repository moves its pin, the version changes here.
+node = ["latest", "26.13.0", "22.22.0"]
 erlang = ["29", "28.5.0", "27"]
 elixir = ["1.20", "1.19", "1.18"]
 pandoc = "latest"
