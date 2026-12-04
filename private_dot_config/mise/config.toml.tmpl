@@ -165,6 +165,9 @@ btop = "latest"
 # server; mise's ready-made build (conda) brings 107 programs along, its own openssl, clear
 # and zstd among them, and those would shadow the system's in a shell with mise activated.
 "vfox:jdx/vfox-postgres" = "19"
+# sysup: a step of the update run on the Arch machines. It moves the dated package snapshot
+# (a week behind Arch, held while an Arch news item is unread) and updates the Flatpak programs.
+"cargo:https://github.com/dimitarvp/sysup" = "tag:v0.1.0"
 {{- end }}
 {{- if eq .chezmoi.os "darwin" }}
 # brew exodus (Intel = Homebrew tier 3, every bump compiles): Go/Rust CLIs come
