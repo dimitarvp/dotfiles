@@ -71,3 +71,8 @@ go/bin/usql
 .local/bin/docker-credential-gcloud
 .local/bin/git-credential-gcloud
 .zsh/programs/gcloud.zsh
+
+# the two path rewriters of the Claude data sync before klodsync: klodsync
+# rewrites paths itself and nothing calls them
+scripts/claude_fix_paths_from_hub
+scripts/claude_fix_paths_to_hub
