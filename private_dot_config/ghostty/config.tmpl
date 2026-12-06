@@ -80,6 +80,9 @@ keybind = shift+page_down=scroll_page_down
 # Ctrl+Enter is Ghostty's "toggle fullscreen" on Linux. Unbound, the key reaches
 # the program in the terminal (Claude Code sends a message with it).
 keybind = ctrl+enter=unbind
+# Ctrl+backtick, system-wide: the drop-down terminal for one-off commands. A Ghostty
+# must be running; the desktop asks once to register the key.
+keybind = global:ctrl+backquote=toggle_quick_terminal
 
 # Tab navigation (Super = Cmd on Mac, Win on Linux)
 keybind = super+left=previous_tab
