@@ -62,5 +62,17 @@
     type = "file"
     url = "https://github.com/sayyadirfanali/Myna/releases/download/v1.0.0/Myna.otf"
     checksum.sha256 = "0f09d4353fcb45a5a29c28005f7c1334587da23005c056d611a8b1014d890530"
+{{-   if eq .distro "arch" }}
+# Alacritty's launcher entry and icon, the maker's own release files: the program comes
+# through mise's cargo lane (private_dot_config/mise/config.toml.tmpl), which brings it alone.
+[".local/share/applications/Alacritty.desktop"]
+    type = "file"
+    url = "https://github.com/alacritty/alacritty/releases/download/v0.17.0/Alacritty.desktop"
+    checksum.sha256 = "5ba9a4d9a6cb1888daf95546509991abc16e63aac0c0e0763d1013f31aeb4b87"
+[".local/share/icons/hicolor/scalable/apps/Alacritty.svg"]
+    type = "file"
+    url = "https://github.com/alacritty/alacritty/releases/download/v0.17.0/Alacritty.svg"
+    checksum.sha256 = "647f43a9c766f81a4f6805fcebdc2d6a8dcb989abcc50be625abf2b99b9afddb"
+{{-   end }}
 
 {{- end }}
