@@ -168,6 +168,8 @@ btop = "latest"
 # sysup: a step of the update run on the Arch machines. It moves the dated package snapshot
 # (a week behind Arch, held while an Arch news item is unread) and updates the Flatpak programs.
 "cargo:https://github.com/dimitarvp/sysup" = "tag:v0.1.0"
+# ai-usagebar: the helper that the Claude usage item on the KDE panel calls.
+"cargo:https://github.com/akitaonrails/ai-usagebar" = "tag:v1.57.2"
 {{- end }}
 {{- if eq .chezmoi.os "darwin" }}
 # brew exodus (Intel = Homebrew tier 3, every bump compiles): Go/Rust CLIs come
