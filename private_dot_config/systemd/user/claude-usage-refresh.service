@@ -1,8 +1,13 @@
 [Unit]
-Description=Refresh the Claude usage-limits cache (~/.cache/claude_usage_limits.json) without a status-line render
-ConditionPathExists=%h/.claude/.credentials.json
+Description=Refresh the Claude usage-limits caches (~/.cache/claude_usage_limits*.json) without a status-line render
+# Runs when ~/.claude or one of the per-account folders holds a sign-in.
+ConditionPathExists=|%h/.claude/.credentials.json
+ConditionPathExistsGlob=|%h/.local/share/claude-accounts/*/.credentials.json
 
 [Service]
 Type=oneshot
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/sh -c "echo '{}' | %h/.claude/statusline.sh >/dev/null"
+# One more run per account folder: the statusline keeps a cache file per account,
+# named after the folder that CLAUDE_CONFIG_DIR points at.
+ExecStart=/bin/sh -c "for d in %h/.local/share/claude-accounts/*/; do [ -s \"$${d}.credentials.json\" ] && echo '{}' | CLAUDE_CONFIG_DIR=\"$${d}\" %h/.claude/statusline.sh >/dev/null; done; true"
