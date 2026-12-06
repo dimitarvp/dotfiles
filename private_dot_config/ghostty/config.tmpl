@@ -77,6 +77,9 @@ keybind = super+n=new_window
 keybind = ctrl+space=text:\x00
 keybind = shift+page_up=scroll_page_up
 keybind = shift+page_down=scroll_page_down
+# Ctrl+Enter is Ghostty's "toggle fullscreen" on Linux. Unbound, the key reaches
+# the program in the terminal (Claude Code sends a message with it).
+keybind = ctrl+enter=unbind
 
 # Tab navigation (Super = Cmd on Mac, Win on Linux)
 keybind = super+left=previous_tab
