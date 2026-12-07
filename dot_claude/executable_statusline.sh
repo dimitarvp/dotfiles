@@ -74,15 +74,21 @@ fi
 # ever set by a successful fetch — so the display refuses data older than
 # 300s instead of serving numbers from a dead login (how a stuck "7d 100%"
 # survived an account switch on 2026-09-01).
-USAGE_CACHE="$HOME/.cache/claude_usage_limits.json"
+#
+# The account is the one of the session this script runs for: the folder that
+# CLAUDE_CONFIG_DIR names when Claude Code was started with it (one folder per
+# account), else ~/.claude. Each account has a cache file of its own, named
+# after its folder, so a session never shows another account's numbers.
+CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+USAGE_CACHE="$HOME/.cache/claude_usage_limits${CLAUDE_CONFIG_DIR:+.$(basename "$CLAUDE_CONFIG_DIR")}.json"
 
 get_token() {
 	local t=""
-	if [ "$IS_DARWIN" = 1 ]; then
+	if [ "$IS_DARWIN" = 1 ] && [ -z "${CLAUDE_CONFIG_DIR:-}" ]; then
 		t=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null |
 			jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
 	fi
-	[ -n "$t" ] || t=$(jq -r '.claudeAiOauth.accessToken // empty' "$HOME/.claude/.credentials.json" 2>/dev/null)
+	[ -n "$t" ] || t=$(jq -r '.claudeAiOauth.accessToken // empty' "$CLAUDE_HOME/.credentials.json" 2>/dev/null)
 	printf '%s' "$t"
 }
 
