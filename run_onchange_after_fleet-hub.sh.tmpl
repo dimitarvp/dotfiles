@@ -1,4 +1,4 @@
-{{ if eq .role "server" -}}
+{{ if index . "fleet_hub" -}}
 #!/bin/bash
 # Arms the fleet chat hub on the server: the NATS user service and the 15-minute
 # archive timer. Re-runs whenever one of its pieces changes (hashes baked in below).
@@ -44,5 +44,5 @@ systemctl --user start fleet-archive.timer
 echo "fleet hub: nats $(systemctl --user is-active fleet-nats.service), archive timer $(systemctl --user is-active fleet-archive.timer)"
 {{ else -}}
 #!/bin/bash
-: # fleet chat hub — server only, no-op on this machine
+: # fleet chat hub: no-op on this machine, it runs where fleet_hub is set
 {{ end -}}

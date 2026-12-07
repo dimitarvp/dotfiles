@@ -38,11 +38,17 @@ Library
 adguard
 {{ end }}
 
-{{ if ne .role "server" }}
+{{ if not (index . "vikunja") }}
 .config/vikunja
 scripts/vikunja_dump
+{{ end }}
+
+{{ if not (index . "research_browser") }}
 .config/research-browser
 scripts/research_browser
+{{ end }}
+
+{{ if not (index . "office_convert") }}
 .config/office-convert
 scripts/office_convert
 {{ end }}
@@ -58,7 +64,9 @@ scripts/rfetch
 scripts/roffice
 scripts/research_browser_screen
 scripts/research_browser_paste
-{{ else }}
+{{ end }}
+
+{{ if not (index . "fleet_hub") }}
 .config/systemd/user/fleet-nats.service
 .config/systemd/user/fleet-nats.service.d
 .config/systemd/user/fleet-archive.service

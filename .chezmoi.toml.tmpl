@@ -15,6 +15,11 @@ umask = 0o022
     is_primary = {{ if hasKey . "is_primary" }}{{ .is_primary }}{{ else }}false{{ end }}
     adblock = {{ if hasKey . "adblock" }}{{ .adblock }}{{ else }}false{{ end }}
     etc_reference = {{ if hasKey . "etc_reference" }}{{ .etc_reference }}{{ else }}false{{ end }}
+    # services that live on one machine: that machine's own config switches each one on
+    fleet_hub = {{ if hasKey . "fleet_hub" }}{{ .fleet_hub }}{{ else }}false{{ end }}
+    vikunja = {{ if hasKey . "vikunja" }}{{ .vikunja }}{{ else }}false{{ end }}
+    research_browser = {{ if hasKey . "research_browser" }}{{ .research_browser }}{{ else }}false{{ end }}
+    office_convert = {{ if hasKey . "office_convert" }}{{ .office_convert }}{{ else }}false{{ end }}
     alacritty_font_size = {{ index . "alacritty_font_size" | default 18 }}
     ghostty_font_size = {{ index . "ghostty_font_size" | default 18 }}
     ghostty_adjust_cell_height = {{ index . "ghostty_adjust_cell_height" | default 0 }}
