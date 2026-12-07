@@ -165,9 +165,10 @@ btop = "latest"
 # server; mise's ready-made build (conda) brings 107 programs along, its own openssl, clear
 # and zstd among them, and those would shadow the system's in a shell with mise activated.
 "vfox:jdx/vfox-postgres" = "19"
-# sysup: a step of the update run on the Arch machines. It moves the dated package snapshot
-# (a week behind Arch, held while an Arch news item is unread) and updates the Flatpak programs.
-"cargo:https://github.com/dimitarvp/sysup" = "tag:v0.1.0"
+# sysup: steps of the update run on the Arch machines. It moves the dated package snapshot
+# (a week behind Arch, held while an Arch news item is unread), updates the Flatpak programs and
+# updates single packages that come from a repository pacman does not list.
+"cargo:https://github.com/dimitarvp/sysup" = "tag:v0.2.0"
 # ai-usagebar: the usage reader that the Claude usage item on the KDE panel and
 # claude-account's limits table both call.
 "cargo:https://github.com/akitaonrails/ai-usagebar" = "tag:v1.57.2"
