@@ -73,6 +73,17 @@
     type = "file"
     url = "https://github.com/alacritty/alacritty/releases/download/v0.17.0/Alacritty.svg"
     checksum.sha256 = "647f43a9c766f81a4f6805fcebdc2d6a8dcb989abcc50be625abf2b99b9afddb"
+# Facets: a KWin effect that turns the desktops like a cube (or flips or stacks them) when the
+# current virtual desktop changes. QML only. Pinned to the commit that was read line by line;
+# no updater: a newer version is a new commit and checksum here, after its diff has been read.
+# Switched on by hand: System Settings, Virtual Desktops, "Show animation when switching".
+[".local/share/kwin/effects/facets"]
+    type = "archive"
+    url = "https://github.com/presire/Facets/archive/423ec019cdef102f2b337b671ddef1d950edf8cf.tar.gz"
+    checksum.sha256 = "db368b5259994e524db57f2bf2a0728cfa6e58f97232d782434e0a6feab9c89b"
+    exact = true
+    stripComponents = 2
+    include = ["*/package/**"]
 {{-   end }}
 
 {{- end }}
