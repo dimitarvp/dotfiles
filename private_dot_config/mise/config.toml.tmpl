@@ -168,11 +168,12 @@ btop = "latest"
 # sysup: a step of the update run on the Arch machines. It moves the dated package snapshot
 # (a week behind Arch, held while an Arch news item is unread) and updates the Flatpak programs.
 "cargo:https://github.com/dimitarvp/sysup" = "tag:v0.1.0"
-# ai-usagebar: the helper that the Claude usage item on the KDE panel calls.
+# ai-usagebar: the usage reader that the Claude usage item on the KDE panel and
+# claude-account's limits table both call.
 "cargo:https://github.com/akitaonrails/ai-usagebar" = "tag:v1.57.2"
 # claude-account: runs a command (Claude Code) under one of several Claude accounts, each
 # kept in a folder of its own. A private repository: cargo fetches it through git.
-"cargo:https://github.com/dimitarvp/claude-account" = "tag:v0.2.0"
+"cargo:https://github.com/dimitarvp/claude-account" = "tag:v0.3.0"
 {{-   if .has_gui }}
 # Alacritty: a terminal beside Ghostty. Its maker publishes no Linux program file; crates.io
 # gets each release minutes before the maker's own release page, and Arch's package reaches a
