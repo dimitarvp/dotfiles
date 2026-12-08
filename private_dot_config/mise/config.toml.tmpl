@@ -246,4 +246,9 @@ description = "Update mise itself, then install, upgrade, and prune tools"
 # mise's own binary is the vendor release (never the cargo crate): self-update first.
 # http:* installs are symlinks into ~/.local/share/mise/http-tarballs/<sha256>/;
 # prune removes the symlink only, so orphaned content is reaped afterwards.
-run = "mise self-update -y --no-plugins && mise install && mise upgrade && mise prune -y && mise_reap_http_tarballs"
+run = [
+  "mise self-update -y --no-plugins && mise install && mise upgrade && mise prune -y && mise_reap_http_tarballs",
+  # Hex and rebar3 live inside each Elixir install (mise gives every install a MIX_HOME of its
+  # own): a freshly installed Elixir has neither, and mix cannot fetch dependencies without them.
+  '''for d in "$HOME"/.local/share/mise/installs/elixir/*-otp-*; do [ -d "$d" ] || continue; v="${d##*/}"; mise exec "elixir@$v" "erlang@${v##*-otp-}" -- sh -c 'mix local.hex --force --if-missing && mix local.rebar --force --if-missing' || exit 1; done''',
+]
