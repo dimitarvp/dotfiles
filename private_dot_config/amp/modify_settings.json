@@ -1,0 +1,20 @@
+#!/bin/sh
+# Ensure three settings of the Amp client in ~/.config/amp/settings.json and pass
+# every other key through untouched (the program writes this file itself): its own
+# updater off (mise updates it), and no Amp lines added to git commit messages.
+set -eu
+input=$(cat)
+[ -z "$input" ] && input='{}'
+current=$(printf '%s\n' "$input" | jq -r '[
+	(."amp.updates.mode" | tostring),
+	(."amp.git.commit.ampThread.enabled" | tostring),
+	(."amp.git.commit.coauthor.enabled" | tostring)
+] | join("|")')
+if [ "$current" = 'disabled|false|false' ]; then
+	printf '%s\n' "$input"
+else
+	printf '%s\n' "$input" | jq '
+		."amp.updates.mode" = "disabled"
+		| ."amp.git.commit.ampThread.enabled" = false
+		| ."amp.git.commit.coauthor.enabled" = false'
+fi

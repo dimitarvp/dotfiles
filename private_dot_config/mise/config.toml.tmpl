@@ -213,12 +213,29 @@ linux-x64 = { url = "https://downloads.openobserve.ai/releases/openobserve/v{{ "
 macos-x64 = { url = "https://downloads.openobserve.ai/releases/openobserve/v{{ "{{version}}" }}/openobserve-v{{ "{{version}}" }}-darwin-amd64.tar.gz" }
 macos-arm64 = { url = "https://downloads.openobserve.ai/releases/openobserve/v{{ "{{version}}" }}/openobserve-v{{ "{{version}}" }}-darwin-arm64.tar.gz" }
 {{- end }}
+{{- if index . "amp" }}
+
+# Amp: ampcode.com's coding agent for the terminal, as the maker's own program file (the
+# one its install script fetches). mise checks every download against the hash the maker
+# publishes for that build. The version names end in a commit id, which mise takes for a
+# prerelease, hence prerelease = true.
+[tools."http:amp"]
+version = "latest"
+prerelease = true
+version_list_url = "https://static.ampcode.com/cli/cli-version.txt"
+[tools."http:amp".platforms]
+linux-x64 = { url = "https://static.ampcode.com/cli/{{ "{{ version }}" }}/amp-linux-x64", checksum_url = "https://static.ampcode.com/cli/{{ "{{ version }}" }}/linux-x64-amp.sha256", bin = "amp" }
+{{- end }}
 
 [env]
 # antigravity-cli self-updates in place by default, fighting mise/aqua
 # ownership (it bumped 1.1.5→1.1.7 within minutes of first run); disable so
 # converge is the only updater. Undocumented but embedded in the binary.
 AGY_CLI_DISABLE_AUTO_UPDATE = "1"
+{{- if index . "amp" }}
+# amp updates itself in place by default too; this switch wins over every settings file
+AMP_SKIP_UPDATE_CHECK = "1"
+{{- end }}
 
 [settings]
 # make mise honor repos' .nvmrc/.node-version (opt-in in current mise);

@@ -53,6 +53,10 @@ scripts/research_browser
 scripts/office_convert
 {{ end }}
 
+{{ if not (index . "amp") }}
+.config/amp
+{{ end }}
+
 {{ if eq .chezmoi.os "darwin" }}
 .config/systemd
 {{ end }}
