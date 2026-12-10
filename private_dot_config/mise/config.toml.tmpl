@@ -252,6 +252,7 @@ run = [
   # own): a freshly installed Elixir has neither, and mix cannot fetch dependencies without them.
   '''for d in "$HOME"/.local/share/mise/installs/elixir/*-otp-*; do [ -d "$d" ] || continue; v="${d##*/}"; mise exec "elixir@$v" "erlang@${v##*-otp-}" -- sh -c 'mix local.hex --force --if-missing && mix local.rebar --force --if-missing' || exit 1; done''',
   # gh keeps its extensions in its own data folder: GitHub's own extension for stacked pull
-  # requests is installed where it is missing. Without a GitHub sign-in the step is skipped.
-  '''if gh auth token >/dev/null 2>&1; then gh extension list | grep -q 'github/gh-stack' || gh extension install github/gh-stack || exit 1; fi''',
+  # requests is installed where it is missing and upgraded where it is present (an extension
+  # never upgrades itself). Without a GitHub sign-in the step is skipped.
+  '''if gh auth token >/dev/null 2>&1; then if gh extension list | grep -q 'github/gh-stack'; then gh extension upgrade stack || exit 1; else gh extension install github/gh-stack || exit 1; fi; fi''',
 ]
