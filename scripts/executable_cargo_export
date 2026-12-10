@@ -16,7 +16,21 @@ echo "=== cargo_export ==="
 echo "Exporting installed crates to: $CONFIG_FILE"
 echo ""
 
-cargo install --list | awk '/^[a-zA-Z]/ {gsub(/ .*/, ""); print}' | sort >"$CONFIG_FILE"
+touch "$CONFIG_FILE"
+
+installed=$(cargo install --list | awk '/^[a-zA-Z]/ {gsub(/ .*/, ""); print}' | sort)
+
+# Same rule as cargo_converge: a crate installed from a local directory that
+# the config does not list stays installed and stays out of the config (no
+# other machine could fetch it by name).
+local_only=$(comm -23 \
+	<(cargo install --list | awk '/^[a-zA-Z].* \(\// {gsub(/ .*/, ""); print}' | sort) \
+	<(sort "$CONFIG_FILE"))
+if [[ -n "$local_only" ]]; then
+	echo "Left out (installed from a local directory): $(echo "$local_only" | tr '\n' ' ')"
+fi
+
+comm -23 <(echo "$installed") <(echo "$local_only") >"$CONFIG_FILE"
 
 count=$(wc -l <"$CONFIG_FILE" | tr -d ' ')
 echo "Done. $count crates exported."

@@ -8,6 +8,10 @@
 #
 # The source of truth is always ~/.config/cargo-crates/crates.conf (managed by chezmoi)
 #
+# A crate installed from a local directory (`cargo install --path DIR`) stays
+# out of the config, because binstall would fetch its name from crates.io. The
+# prune leaves such a crate alone.
+#
 # Failures are collected and reported at the end; one failing crate won't stop the rest.
 
 set -uo pipefail
@@ -107,7 +111,15 @@ echo ">>> Phase 3: Checking for crates to prune..."
 # Re-fetch installed list after potential installs/updates
 installed=$(cargo install --list | awk '/^[a-zA-Z]/ {gsub(/ .*/, ""); print}' | sort)
 
-to_prune=$(comm -23 <(echo "$installed") <(echo "$configured"))
+# Crates installed from a local directory: 'cargo install --list' names the
+# directory in parentheses ("name v0.1.0 (/path/to/source):").
+local_crates=$(cargo install --list | awk '/^[a-zA-Z].* \(\// {gsub(/ .*/, ""); print}' | sort)
+local_only=$(comm -23 <(echo "$local_crates") <(echo "$configured"))
+if [[ -n "$local_only" ]]; then
+	echo "Local (installed from a directory, left alone): ${(f)local_only}"
+fi
+
+to_prune=$(comm -23 <(echo "$installed") <(printf '%s\n' "$configured" "$local_crates" | sort -u))
 
 if [[ -z "$to_prune" ]]; then
 	echo "Nothing to prune. All installed crates are in config."

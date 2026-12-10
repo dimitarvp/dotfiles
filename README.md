@@ -84,7 +84,7 @@ Kitty, Alacritty and Ghostty configs, all templated for per-machine font size. F
 
 ## Cargo crates
 
-`~/.config/cargo-crates/crates.conf` is the source of truth. `cargo_converge` installs missing, updates outdated, and prunes unlisted crates via `cargo binstall`. 90+ tools including ripgrep, fd, bat, eza, hyperfine, tokei, bottom, dust, bandwhich, cargo-audit, cargo-deny, cargo-expand.
+`~/.config/cargo-crates/crates.conf` is the source of truth. `cargo_converge` installs missing, updates outdated, and prunes unlisted crates via `cargo binstall`. A crate installed from a local directory (`cargo install --path`) is left alone by the prune, and `cargo_export` keeps it out of the list. 90+ tools including ripgrep, fd, bat, eza, hyperfine, tokei, bottom, dust, bandwhich, cargo-audit, cargo-deny, cargo-expand.
 
 ## Other configs
 
