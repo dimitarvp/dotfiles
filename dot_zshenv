@@ -25,6 +25,14 @@ path=(
 )
 export PATH # a zsh started without PATH in its environment would keep the list private
 
+# A command run over ssh (`ssh HOST command`) gets no locale from Arch, Manjaro or
+# macOS, and programs then assume ASCII (the Erlang VM reads file names as latin1).
+# Such a shell gets the fleet's locale here; a login shell and a shell that already
+# has a locale keep their own.
+if [[ -n $SSH_CONNECTION && -z $LANG && ! -o login ]]; then
+	export LANG=en_US.UTF-8
+fi
+
 # probex (~/bin/probex, chezmoi external): opt-in usage log, read by the tool census.
 # Here and not in .zshrc so agent-spawned shells record too.
 export PROBEX_LOGFILE="$HOME/.probex/usage.jsonl"
