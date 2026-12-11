@@ -1,0 +1,39 @@
+{{ if and (eq .chezmoi.os "linux") .has_gui (ne .role "server") (not .is_wsl) -}}
+#!/usr/bin/env bash
+# Linux desktop settings that every GTK program reads, set on every chezmoi
+# apply (a run_after script: it runs each time, so it stays quick and quiet
+# when nothing changes). A value is written only when it differs, so a machine
+# without a user session at one apply gets it at the next one.
+#
+# gtk-enable-primary-paste = true: the middle mouse button pastes the selected
+# text. Current versions of the desktop schemas ship "false" as the default,
+# and a GTK terminal such as Ghostty then drops every middle click.
+set -uo pipefail
+
+schema=org.gnome.desktop.interface
+key=gtk-enable-primary-paste
+
+# a shell over ssh may lack these two; the user's bus is still there
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
+if ! command -v gsettings >/dev/null 2>&1 || ! current=$(gsettings get "$schema" "$key" 2>/dev/null); then
+	echo "linux-desktop-settings: this machine has no setting $schema $key; nothing set"
+	exit 0
+fi
+[ "$current" = true ] && exit 0
+if [ ! -S "$XDG_RUNTIME_DIR/bus" ]; then
+	echo "linux-desktop-settings: no session bus for this user now; $key is set at the next apply"
+	exit 0
+fi
+gsettings set "$schema" "$key" true
+if [ "$(gsettings get "$schema" "$key")" = true ]; then
+	echo "linux-desktop-settings: $key is now true (the middle mouse button pastes the selection)"
+else
+	echo "linux-desktop-settings: $key could not be set" >&2
+	exit 1
+fi
+{{ else -}}
+#!/usr/bin/env bash
+: # Linux desktop settings: no-op on this machine
+{{ end -}}
