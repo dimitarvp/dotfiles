@@ -4,7 +4,8 @@
 #
 # 1. Install missing crates from config (using binstall for speed); a crate
 #    whose plain install fails gets a second try from its source
-# 2. Update all installed crates to latest
+# 2. Update all installed crates to latest; when that fails, each crate is
+#    updated on its own and gets the same second try
 # 3. Prune crates not in config
 #
 # The source of truth is always ~/.config/cargo-crates/crates.conf (managed by chezmoi)
@@ -30,8 +31,38 @@ fi
 
 # Track failures
 declare -a install_failures=()
+declare -a update_failures=()
 declare -a prune_failures=()
-update_failed=false
+
+# Install or update one crate with INSTALL_CMD (for a crate that is current it
+# ends quickly). A crate whose plain command fails gets a second try. Since
+# Rust 1.100, `cargo install` builds a crate with the Cargo.lock packaged in
+# it, so an old crate keeps dependency versions this system can no longer
+# build (an OpenSSL binding older than OpenSSL 4, a library that today's
+# compiler rejects). The second try fetches the crate's newest published
+# source, moves its dependencies to the newest versions its own Cargo.toml
+# allows (`cargo update`) and installs from that folder.
+# Returns 0 when the crate ended installed, 1 when both tries failed.
+install_crate() {
+	local crate=$1 src_dir version rc=0
+	if "${INSTALL_CMD[@]}" "$crate"; then
+		echo "[OK] $crate is installed and current"
+	else
+		echo "[SECOND TRY] $crate: plain install failed; building its newest source with updated dependencies"
+		src_dir=$(mktemp -d)
+		version=$(cd "$src_dir" && cargo info "$crate" 2>/dev/null | awk '/^version:/ {print $2; exit}')
+		if [[ -n "$version" ]] &&
+			curl -fsSL "https://crates.io/api/v1/crates/$crate/$version/download" | tar -xz -C "$src_dir" &&
+			(cd "$src_dir/$crate-$version" && cargo update && cargo install --path . --locked); then
+			echo "[OK] $crate $version installed from its source with updated dependencies"
+		else
+			echo "[FAILED] $crate failed to install"
+			rc=1
+		fi
+		rm -rf "$src_dir"
+	fi
+	return $rc
+}
 
 echo "=== cargo_converge ==="
 echo "Config: $CONFIG_FILE"
@@ -67,31 +98,10 @@ else
 	echo "$to_install" | sed 's/^/  - /'
 	echo ""
 
-	# Install each missing crate. A crate whose plain install fails gets a second
-	# try. Since Rust 1.100, `cargo install` builds a crate with the Cargo.lock
-	# packaged in it, so an old crate keeps dependency versions this system can
-	# no longer build (an OpenSSL binding older than OpenSSL 4, a library that
-	# today's compiler rejects). The second try fetches the crate's newest
-	# published source, moves its dependencies to the newest versions its own
-	# Cargo.toml allows (`cargo update`) and installs from that folder.
+	# Install each missing crate
 	while IFS= read -r crate; do
 		echo "[INSTALL] $crate"
-		if "${INSTALL_CMD[@]}" "$crate"; then
-			echo "[OK] $crate installed successfully"
-		else
-			echo "[SECOND TRY] $crate: plain install failed; building its newest source with updated dependencies"
-			src_dir=$(mktemp -d)
-			version=$(cd "$src_dir" && cargo info "$crate" 2>/dev/null | awk '/^version:/ {print $2; exit}')
-			if [[ -n "$version" ]] &&
-				curl -fsSL "https://crates.io/api/v1/crates/$crate/$version/download" | tar -xz -C "$src_dir" &&
-				(cd "$src_dir/$crate-$version" && cargo update && cargo install --path . --locked); then
-				echo "[OK] $crate $version installed from its source with updated dependencies"
-			else
-				echo "[FAILED] $crate failed to install"
-				install_failures+=("$crate")
-			fi
-			rm -rf "$src_dir"
-		fi
+		install_crate "$crate" || install_failures+=("$crate")
 		echo ""
 	done <<<"$to_install"
 fi
@@ -101,24 +111,39 @@ echo ""
 # configured crate, a binary download where a newer version exists, a skip
 # where the installed one is current; a crate without a binary release
 # compiles (binstall's own fallback) and the run log says so. Without
-# binstall: cargo install-update, which compiles every update.
+# binstall: cargo install-update, which compiles every update. Both are one
+# call for all crates, and a failed call does not say which crate failed
+# (binstall stops at the first failure unless told to continue, so later
+# crates may stay un-updated). After a failed call every configured crate
+# gets its own install_crate run: a current crate ends quickly, a crate whose
+# update fails gets the second try. A crate that failed to install in phase 1
+# is left out: it is reported there, and with it in the list the call for all
+# crates would fail on every run.
 echo ">>> Phase 2: Updating all crates to latest..."
-if command -v cargo-binstall &>/dev/null; then
-	if cargo binstall -y ${(f)configured}; then
-		echo "[OK] Update completed"
-	else
-		echo "[FAILED] Update had errors"
-		update_failed=true
-	fi
+declare -a to_update=(${(f)configured})
+to_update=(${to_update:|install_failures})
+declare -a update_cmd=()
+if [[ ${#to_update[@]} -eq 0 ]]; then
+	echo "Nothing to update."
+elif command -v cargo-binstall &>/dev/null; then
+	update_cmd=(cargo binstall -y "${to_update[@]}")
 elif command -v cargo-install-update &>/dev/null; then
-	if cargo install-update -a; then
-		echo "[OK] Update completed"
-	else
-		echo "[FAILED] Update had errors"
-		update_failed=true
-	fi
+	update_cmd=(cargo install-update -a)
 else
 	echo "WARNING: neither cargo-binstall nor cargo-install-update found. Skipping updates."
+fi
+
+if [[ ${#update_cmd[@]} -gt 0 ]]; then
+	if "${update_cmd[@]}"; then
+		echo "[OK] Update completed"
+	else
+		echo "[RETRY] Update of all crates at once failed; each crate now gets its own turn"
+		for crate in "${to_update[@]}"; do
+			echo "[UPDATE] $crate"
+			install_crate "$crate" || update_failures+=("$crate")
+			echo ""
+		done
+	fi
 fi
 echo ""
 
@@ -167,7 +192,7 @@ final_count=$(echo "$final_installed" | grep -c . || echo 0)
 echo "Final state: $final_count crates installed"
 
 # Report any failures
-if [[ ${#install_failures[@]} -gt 0 ]] || [[ ${#prune_failures[@]} -gt 0 ]] || [[ "$update_failed" == "true" ]]; then
+if [[ ${#install_failures[@]} -gt 0 ]] || [[ ${#update_failures[@]} -gt 0 ]] || [[ ${#prune_failures[@]} -gt 0 ]]; then
 	echo ""
 	echo "=== FAILURES ==="
 
@@ -176,8 +201,9 @@ if [[ ${#install_failures[@]} -gt 0 ]] || [[ ${#prune_failures[@]} -gt 0 ]] || [
 		printf '  - %s\n' "${install_failures[@]}"
 	fi
 
-	if [[ "$update_failed" == "true" ]]; then
-		echo "Update phase had errors"
+	if [[ ${#update_failures[@]} -gt 0 ]]; then
+		echo "Failed to update (${#update_failures[@]}):"
+		printf '  - %s\n' "${update_failures[@]}"
 	fi
 
 	if [[ ${#prune_failures[@]} -gt 0 ]]; then
