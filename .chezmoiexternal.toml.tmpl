@@ -12,6 +12,22 @@
     refreshPeriod = "24h"
     [ "bin/probex".pull ]
         args = ["--rebase", "--autostash"]
+{{-   if eq .distro "arch" }}
+
+# session-manager-plugin — the helper program that `aws ecs execute-command` and
+# `aws ssm start-session` start (aws-cli itself comes through mise). AWS ships it for Linux
+# only as a .deb and an .rpm; the filter takes the one program out of AWS's own .deb with
+# bsdtar, which every Arch system has (pacman needs it). Not the AUR package: it would put
+# Arch's aws-cli ahead of mise's. The version sits in the URL and the checksum pins the
+# .deb's bytes (not the program's), bump both by hand.
+[".local/bin/session-manager-plugin"]
+    type = "file"
+    url = "https://s3.amazonaws.com/session-manager-downloads/plugin/1.2.896.0/ubuntu_64bit/session-manager-plugin.deb"
+    checksum.sha256 = "53f51fcc67314a4bf85888a38a3967cd41f8d0f28a60a9469a63acf935ba713e"
+    executable = true
+    filter.command = "bash"
+    filter.args = ["-o", "pipefail", "-c", "bsdtar -xOf - data.tar.gz | bsdtar -xOf - usr/local/sessionmanagerplugin/bin/session-manager-plugin"]
+{{-   end }}
 
 {{- end }}
 {{- if eq .chezmoi.os "darwin" }}
