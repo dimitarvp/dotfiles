@@ -1,0 +1,8 @@
+{{ if eq .role "server" -}}
+#!/bin/bash
+# zsh as the login shell of a server, once, the step the workstations' provisioning runs; zsh itself comes
+# from the server's package list, whose script runs before this one. Undo: sudo chsh -s /bin/bash "$USER"
+set -euo pipefail
+me=$(id -un)
+[[ $(getent passwd "$me" | cut -d: -f7) == */zsh ]] || sudo -n chsh -s /bin/zsh "$me"
+{{ end -}}

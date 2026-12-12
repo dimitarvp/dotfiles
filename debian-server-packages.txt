@@ -2,8 +2,10 @@
 # run_onchange_after_debian-packages.sh.tmpl installs the missing ones at the next chezmoi apply; it
 # never upgrades or removes a package. A tool that mise, cargo or gup brings to servers stays out.
 htop
-# btop comes by mise and atuin by cargo on the workstations only
+# btop and atuin come from here on a Debian server; a workstation gets btop by mise and atuin by cargo
 btop
 atuin
 # iostat, mpstat, pidstat, sar; its data collection stays off, as the package sets it
 sysstat
+# the login shell: run_once_after_zsh-login-shell.sh.tmpl makes it one after this list is installed
+zsh

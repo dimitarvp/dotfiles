@@ -1,0 +1,12 @@
+# pacman packages for an Arch-family machine with the role "server": one name per line, # starts a comment.
+# run_after_arch-packages.sh.tmpl installs the missing ones at every chezmoi apply and marks each one as
+# explicitly installed, so the orphan sweep never removes it; it never upgrades or removes a package.
+# A tool that mise, cargo or gup brings to servers stays out.
+htop
+btop
+# atuin stays out: the server builds it with its own cargo, and the distribution's package is older than
+# that build; a second copy would sit behind the first on PATH
+# iostat, mpstat, pidstat, sar
+sysstat
+# the login shell; marked as explicitly installed here, so it stays when a package that needed it leaves
+zsh

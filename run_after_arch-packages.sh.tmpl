@@ -1,0 +1,37 @@
+{{ if and (eq .role "server") (or (eq .distro "arch") (eq .distro "manjaro")) -}}
+#!/bin/bash
+# pacman packages of an Arch-family server, at every chezmoi apply (quick and quiet when there is nothing to
+# do): installs each package of arch-server-packages.txt that is missing and marks each one installed as a
+# dependency as explicitly installed, so the orphan sweep keeps it. It never refreshes the package lists and
+# never upgrades or removes a package. On such a server the update run refreshes the lists in its upgrade
+# step, after this apply; so when the install would also upgrade an installed package or bring a kernel or
+# ZFS package, or when pacman fails, it says so and exits 0, and the next apply tries again.
+set -uo pipefail
+missing=()
+asdeps=()
+while read -r p; do
+	if ! pacman -Q "$p" >/dev/null 2>&1; then
+		missing+=("$p")
+	elif pacman -Qqd "$p" >/dev/null 2>&1; then
+		asdeps+=("$p")
+	fi
+done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' <<'LIST'
+{{ include "arch-server-packages.txt" }}
+LIST
+)
+if ((${#asdeps[@]})); then
+	sudo -n pacman -D --asexplicit "${asdeps[@]}" || echo "arch-packages: ${asdeps[*]} not marked; the next apply tries again" >&2
+fi
+((${#missing[@]})) || exit 0
+if ! targets=$(pacman -Sp --print-format '%n' "${missing[@]}" 2>&1); then
+	echo "arch-packages: ${missing[*]} not installed: ${targets}; the next apply tries again" >&2
+	exit 0
+fi
+for t in $targets; do
+	if pacman -Q "$t" >/dev/null 2>&1 || [[ $t == linux* || $t == *zfs* ]]; then
+		echo "arch-packages: ${missing[*]} not installed now: pacman would also change $t; the next apply after the system update tries again" >&2
+		exit 0
+	fi
+done
+sudo -n pacman -S --noconfirm "${missing[@]}" || echo "arch-packages: installing ${missing[*]} failed; the next apply tries again" >&2
+{{ end -}}

@@ -16,8 +16,9 @@ source $HOME/.zsh/gnu.zsh
 source $HOME/.zsh/backups.zsh
 source $HOME/.zsh/system.zsh
 
-source $HOME/.zsh/fuzzy_finders/fzf.zsh
-source $HOME/.zsh/fuzzy_finders/fzf_tab.zsh
+# fzf and mise only where they are installed: a server without mise has neither
+((${+commands[fzf]})) && source $HOME/.zsh/fuzzy_finders/fzf.zsh
+((${+commands[fzf]})) && source $HOME/.zsh/fuzzy_finders/fzf_tab.zsh
 source $HOME/.zsh/programs/atuin.zsh
 source $HOME/.zsh/programs/postgres.zsh
 
@@ -32,7 +33,7 @@ source $HOME/.zsh/programs/docker.zsh
 source $HOME/.zsh/programs/git.zsh
 source $HOME/.zsh/programs/zellij.zsh
 source $HOME/.zsh/programs/pspg.zsh
-source $HOME/.zsh/programs/mise.zsh
+((${+commands[mise]})) && source $HOME/.zsh/programs/mise.zsh
 source $HOME/.zsh/programs/direnv.zsh # after mise: see the note in the file
 
 source $HOME/.zsh/prompt.zsh
