@@ -8,6 +8,7 @@
 # service:   {{ include "private_dot_config/systemd/user/fleet-nats.service" | sha256sum }}
 # archive:   {{ include "private_dot_config/systemd/user/fleet-archive.service" | sha256sum }}
 # timer:     {{ include "private_dot_config/systemd/user/fleet-archive.timer" | sha256sum }}
+# its guard: {{ include "private_dot_config/systemd/user/fleet-archive.service.d/encrypted_10-needs-pool.conf.age" | sha256sum }}
 # archiver:  {{ include "scripts/executable_fleet_archive" | sha256sum }}
 set -euo pipefail
 export XDG_RUNTIME_DIR=/run/user/$(id -u)

@@ -76,3 +76,8 @@ go/bin/usql
 # rewrites paths itself and nothing calls them
 scripts/claude_fix_paths_from_hub
 scripts/claude_fix_paths_to_hub
+
+# the chat hub's store left the server's pool for its system disk: the hub no longer
+# waits for the pool, so its guard drop-in goes on apply; the chat archive, whose
+# folder is still on the pool, carries the guard now (fleet-archive.service.d)
+.config/systemd/user/fleet-nats.service.d/10-needs-pool.conf

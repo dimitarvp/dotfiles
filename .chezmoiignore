@@ -72,8 +72,8 @@ scripts/research_browser_paste
 
 {{ if not (index . "fleet_hub") }}
 .config/systemd/user/fleet-nats.service
-.config/systemd/user/fleet-nats.service.d
 .config/systemd/user/fleet-archive.service
+.config/systemd/user/fleet-archive.service.d
 .config/systemd/user/fleet-archive.timer
 .config/nats
 .config/fleet/admin.conf
