@@ -9,3 +9,5 @@ atuin
 sysstat
 # the login shell: run_once_after_zsh-login-shell.sh.tmpl makes it one after this list is installed
 zsh
+# the dotfiles set EDITOR and SUDO_EDITOR to vim
+vim
