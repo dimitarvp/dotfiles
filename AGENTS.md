@@ -31,3 +31,9 @@ workbench. Everything committed here is world-readable, forever, git history inc
 - Shell files: `shfmt` before the first run and before committing; skip `.tmpl` files.
 - Commits: subject up to 50 characters, lowercase, the what only, body wrapped at 72, no
   trailers or attribution of any kind.
+
+## Tools in this workdir
+
+- An archive (zip, tar, 7z and their compressed forms) is listed, unpacked and packed with
+  `ouch`: `ouch list FILE`, `ouch decompress FILE --dir DIR --yes`, `ouch compress FILE… OUT`.
+  `tar` stays for a pipe between two machines and for a script that runs as root.
