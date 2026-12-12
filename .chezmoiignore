@@ -1,6 +1,7 @@
 README.md
 AGENTS.md
 CLAUDE.md
+debian-server-packages.txt
 
 {{ if ne .chezmoi.os "darwin" }}
 scripts/extract_safari_bookmarks

@@ -1,0 +1,9 @@
+# Debian packages for a Debian machine with the role "server": one name per line, # starts a comment.
+# run_onchange_after_debian-packages.sh.tmpl installs the missing ones at the next chezmoi apply; it
+# never upgrades or removes a package. A tool that mise, cargo or gup brings to servers stays out.
+htop
+# btop comes by mise and atuin by cargo on the workstations only
+btop
+atuin
+# iostat, mpstat, pidstat, sar; its data collection stays off, as the package sets it
+sysstat

@@ -1,0 +1,22 @@
+{{ if and (eq .role "server") (eq .distro "debian") -}}
+#!/bin/bash
+# Debian packages of a Debian server: installs each package of debian-server-packages.txt (the list
+# is written in below, so a changed list runs this again) that is missing. It never upgrades or
+# removes a package, and it stops before the install when apt would remove a package or move a
+# kernel or ZFS package.
+set -euo pipefail
+missing=()
+while read -r p; do
+	[[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null) == installed ]] || missing+=("$p")
+done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' <<'LIST'
+{{ include "debian-server-packages.txt" }}
+LIST
+)
+if ((${#missing[@]} == 0)); then exit 0; fi
+sim=$(apt-get -s install --no-upgrade "${missing[@]}")
+if grep -E '^Remv |^Inst (proxmox-|pve-|linux-image|zfs|libzfs|libzpool|libnvpair|libuutil)' <<<"$sim"; then
+	echo "debian-packages: stopped before installing ${missing[*]}: apt would make the changes above" >&2
+	exit 1
+fi
+sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade "${missing[@]}"
+{{ end -}}
