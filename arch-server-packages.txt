@@ -12,3 +12,7 @@ sysstat
 zsh
 # sums, counts and groups over the columns of text tables, for table work in scripts
 datamash
+# disk reads and writes per process
+iotop
+# a network card: its link speed, its driver, its counters
+ethtool

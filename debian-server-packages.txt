@@ -15,3 +15,7 @@ vim
 rsync
 # sums, counts and groups over the columns of text tables, for table work in scripts
 datamash
+# disk reads and writes per process (the maintained C build of iotop)
+iotop-c
+# a network card: its link speed, its driver, its counters
+ethtool
