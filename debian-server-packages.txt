@@ -11,3 +11,5 @@ sysstat
 zsh
 # the dotfiles set EDITOR and SUDO_EDITOR to vim
 vim
+# copies of a folder tree between machines, in two passes
+rsync
