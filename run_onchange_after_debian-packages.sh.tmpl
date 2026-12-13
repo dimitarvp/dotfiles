@@ -1,15 +1,19 @@
-{{ if and (eq .role "server") (eq .distro "debian") -}}
+{{ if eq .distro "debian" -}}
 #!/bin/bash
-# Debian packages of a Debian server: installs each package of debian-server-packages.txt (the list
-# is written in below, so a changed list runs this again) that is missing. It never upgrades or
-# removes a package, and it stops before the install when apt would remove a package or move a
-# kernel or ZFS package.
+# Debian packages of a Debian machine: installs each package of debian-base-packages.txt, and on a
+# server of debian-server-packages.txt as well, that is missing (the lists are written in below, so
+# a changed list runs this again). It never upgrades or removes a package, and it stops before the
+# install when apt would remove a package or move a kernel or ZFS package. Where sudo asks for a
+# password it installs nothing, says so in one line and exits 0; it runs again when a list changes.
 set -euo pipefail
 missing=()
 while read -r p; do
 	[[ $(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null) == installed ]] || missing+=("$p")
 done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' <<'LIST'
+{{ include "debian-base-packages.txt" }}
+{{ if eq .role "server" -}}
 {{ include "debian-server-packages.txt" }}
+{{ end -}}
 LIST
 )
 if ((${#missing[@]} == 0)); then exit 0; fi
@@ -17,6 +21,10 @@ sim=$(apt-get -s install --no-upgrade "${missing[@]}")
 if grep -E '^Remv |^Inst (proxmox-|pve-|linux-image|zfs|libzfs|libzpool|libnvpair|libuutil)' <<<"$sim"; then
 	echo "debian-packages: stopped before installing ${missing[*]}: apt would make the changes above" >&2
 	exit 1
+fi
+if ! sudo -n true 2>/dev/null; then
+	echo "debian-packages: ${missing[*]} not installed: sudo asks for a password here; by hand: sudo apt-get install --no-upgrade ${missing[*]}" >&2
+	exit 0
 fi
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade "${missing[@]}"
 {{ end -}}

@@ -1,12 +1,12 @@
 # Debian packages for a Debian machine with the role "server": one name per line, # starts a comment.
-# run_onchange_after_debian-packages.sh.tmpl installs the missing ones at the next chezmoi apply; it
-# never upgrades or removes a package. A tool that mise, cargo or gup brings to servers stays out.
+# debian-base-packages.txt comes first: every Debian machine gets it, and this list adds what a server
+# needs beyond it. run_onchange_after_debian-packages.sh.tmpl installs the missing ones at the next
+# chezmoi apply; it never upgrades or removes a package. A tool that mise, cargo or gup brings to
+# servers stays out.
 htop
 # btop comes from here on a Debian server; a workstation gets it by mise. atuin stays out: cargo
 # brings it to every machine
 btop
-# iostat, mpstat, pidstat, sar; its data collection stays off, as the package sets it
-sysstat
 # the login shell: run_once_after_zsh-login-shell.sh.tmpl makes it one after this list is installed
 zsh
 # the dotfiles set EDITOR and SUDO_EDITOR to vim
@@ -15,7 +15,3 @@ vim
 rsync
 # sums, counts and groups over the columns of text tables, for table work in scripts
 datamash
-# disk reads and writes per process (the maintained C build of iotop)
-iotop-c
-# a network card: its link speed, its driver, its counters
-ethtool

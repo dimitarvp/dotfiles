@@ -1,11 +1,12 @@
-{{ if and (eq .role "server") (or (eq .distro "arch") (eq .distro "manjaro")) -}}
+{{ if or (eq .distro "arch") (eq .distro "manjaro") -}}
 #!/bin/bash
-# pacman packages of an Arch-family server, at every chezmoi apply (quick and quiet when there is nothing to
-# do): installs each package of arch-server-packages.txt that is missing and marks each one installed as a
-# dependency as explicitly installed, so the orphan sweep keeps it. It never refreshes the package lists and
-# never upgrades or removes a package. On such a server the update run refreshes the lists in its upgrade
-# step, after this apply; so when the install would also upgrade an installed package or bring a kernel or
-# ZFS package, or when pacman fails, it says so and exits 0, and the next apply tries again.
+# pacman packages of an Arch-family machine, at every chezmoi apply (quick and quiet when there is nothing to
+# do): installs each package of arch-base-packages.txt, and on a server of arch-server-packages.txt as well,
+# that is missing and marks each one installed as a dependency as explicitly installed, so the orphan sweep
+# keeps it. It never refreshes the package lists and never upgrades or removes a package. On a server the
+# update run refreshes the lists in its upgrade step, after this apply; so when the install would also
+# upgrade an installed package or bring a kernel or ZFS package, when pacman fails, or where sudo asks for a
+# password, it says so and exits 0, and the next apply tries again.
 set -uo pipefail
 missing=()
 asdeps=()
@@ -16,9 +17,17 @@ while read -r p; do
 		asdeps+=("$p")
 	fi
 done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' <<'LIST'
+{{ include "arch-base-packages.txt" }}
+{{ if eq .role "server" -}}
 {{ include "arch-server-packages.txt" }}
+{{ end -}}
 LIST
 )
+((${#missing[@]} + ${#asdeps[@]})) || exit 0
+if ! sudo -n true 2>/dev/null; then
+	echo "arch-packages: sudo asks for a password here, so nothing is installed (${missing[*]:-none}) or marked as explicitly installed (${asdeps[*]:-none}); the next apply tries again" >&2
+	exit 0
+fi
 if ((${#asdeps[@]})); then
 	sudo -n pacman -D --asexplicit "${asdeps[@]}" || echo "arch-packages: ${asdeps[*]} not marked; the next apply tries again" >&2
 fi

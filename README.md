@@ -136,6 +136,8 @@ A fresh machine needs five programs before its first apply: `chezmoi`, `git`, an
 
 The first apply on a fresh machine is `chezmoi apply --exclude=scripts`. The scripts expect the tool chain to be installed already (rustup, pueue, OpenObserve), so the plain `chezmoi apply` follows once it is. On a server the plain apply installs rustup itself.
 
+On Linux the apply installs a fixed set of disk, network and process tools (iotop, smartctl, ethtool, tcpdump, strace and more) on every machine from `debian-base-packages.txt` or `arch-base-packages.txt`, and on a server `debian-server-packages.txt` or `arch-server-packages.txt` as well. It never upgrades or removes a package, and where `sudo` asks for a password it installs nothing and says so.
+
 GitHub's ssh host keys ship in `~/.ssh/known_hosts_github`, so a machine that has never met GitHub can clone over ssh. When GitHub replaces a key, replace its line in `private_dot_ssh/known_hosts_github` (GitHub publishes the keys at https://api.github.com/meta, field `ssh_keys`) and apply on every machine.
 
 Encrypted files require the SSH key at `~/.ssh/dotfiles`. After template changes: `chezmoi init && chezmoi apply`.

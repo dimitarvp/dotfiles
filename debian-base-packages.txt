@@ -1,0 +1,38 @@
+# Debian packages for every Debian machine, whatever its role: one name per line, # starts a comment.
+# run_onchange_after_debian-packages.sh.tmpl installs the missing ones at the next chezmoi apply, and on a
+# server debian-server-packages.txt with them; it never upgrades or removes a package.
+# disk reads and writes per process (the maintained C build of iotop; the command iotop points to it)
+iotop-c
+# iostat, mpstat, pidstat, sar; its data collection stays off, as the package sets it
+sysstat
+# smartctl: a drive's health record and its self-tests
+# its install starts the daemon smartd on a machine that lacks the package
+smartmontools
+# nvme-cli stays out on Debian: its install brings the daemon uuidd through uuid-runtime; add it when a
+# Debian machine gets an NVMe drive and the daemon is accepted
+# a SATA drive's settings and a quick read-speed test
+hdparm
+# the SCSI and SATA devices with their names under /dev
+lsscsi
+# disk benchmarks with a chosen read and write pattern
+fio
+# a network card: its link speed, its driver, its counters
+ethtool
+# network packets on an interface, captured and decoded
+tcpdump
+# mtr: traceroute and ping in one live view (the build without a window)
+mtr-tiny
+# network throughput between two machines; its server service stays off, the install question defaults to no
+iperf3
+# a two-way relay between sockets, files and programs
+socat
+# the system calls of a running program
+strace
+# which process holds a file, a socket or a port
+lsof
+# the hardware inventory: board, memory, disks, cards
+lshw
+# sensors: temperatures, fan speeds, voltages
+lm-sensors
+# the progress of data through a pipe
+pv

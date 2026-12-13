@@ -1,0 +1,38 @@
+# pacman packages for every Arch-family machine, whatever its role: one name per line, # starts a comment.
+# run_after_arch-packages.sh.tmpl installs the missing ones at every chezmoi apply, and on a server
+# arch-server-packages.txt with them, and marks each one as explicitly installed, so the orphan sweep never
+# removes it; it never upgrades or removes a package.
+# disk reads and writes per process
+iotop
+# iostat, mpstat, pidstat, sar
+sysstat
+# smartctl: a drive's health record and its self-tests
+smartmontools
+# nvme: an NVMe drive's identity, health log and namespaces
+nvme-cli
+# a SATA drive's settings and a quick read-speed test
+hdparm
+# the SCSI and SATA devices with their names under /dev
+lsscsi
+# disk benchmarks with a chosen read and write pattern
+fio
+# a network card: its link speed, its driver, its counters
+ethtool
+# network packets on an interface, captured and decoded
+tcpdump
+# mtr: traceroute and ping in one live view
+mtr
+# network throughput between two machines
+iperf3
+# a two-way relay between sockets, files and programs
+socat
+# the system calls of a running program
+strace
+# which process holds a file, a socket or a port
+lsof
+# the hardware inventory: board, memory, disks, cards
+lshw
+# sensors: temperatures, fan speeds, voltages
+lm_sensors
+# the progress of data through a pipe
+pv

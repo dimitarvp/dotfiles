@@ -22,6 +22,12 @@ path=(
   # long-lived shells/editors and scripts (frozen env) hold a dead path.
   # A shim resolves the current version and sets its env (GOROOT etc.).
   $HOME/.local/share/mise/shims
+  # Debian keeps the admin tools (ethtool, smartctl, hdparm, iotop) in /usr/sbin, off a
+  # user's PATH; here they come last. The (N/) keeps an entry only where it is a real
+  # directory: on Arch both are links into /usr/bin, on Debian /sbin links to /usr/sbin,
+  # and where the system PATH has them already (macOS) the earlier entry stays
+  /usr/sbin(N/)
+  /sbin(N/)
 )
 export PATH # a zsh started without PATH in its environment would keep the list private
 

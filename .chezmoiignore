@@ -3,6 +3,8 @@ AGENTS.md
 CLAUDE.md
 debian-server-packages.txt
 arch-server-packages.txt
+debian-base-packages.txt
+arch-base-packages.txt
 
 {{ if ne .chezmoi.os "darwin" }}
 scripts/extract_safari_bookmarks
