@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# tool_converge_test: acceptance test for cargo_converge, gup_converge, cargo_export and
+# gup_export. Each case runs one script under a throwaway HOME, with a clean environment and stub
+# programs (chezmoi, cargo, cargo-binstall, go, gup, mise, curl) first on PATH beside the real jq.
+# The stubs keep what is installed in files and log every call; the test reads its results there.
+#
+# Usage: tool_converge_test
+# Scratch goes under $TOOL_CONVERGE_TEST_TMP, else $TMPDIR, else /tmp; removed when every case passes.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+ROOT=$(mktemp -d "${TOOL_CONVERGE_TEST_TMP:-${TMPDIR:-/tmp}}/tool_converge_test.XXXXXX")
+ROOT=$(cd "$ROOT" && pwd -P)
+
+# the real jq: the first one on PATH that is not a shim (a shim needs the real HOME)
+REAL_JQ=""
+IFS=: read -r -a path_parts <<<"$PATH"
+for part in "${path_parts[@]}"; do
+	case $part in */shims) continue ;; esac
+	if [ -x "$part/jq" ]; then
+		REAL_JQ=$part/jq
+		break
+	fi
+done
+[ -n "$REAL_JQ" ] || {
+	echo "jq is required" >&2
+	exit 2
+}
+
+PASS=0
+FAIL=0
+pass() {
+	PASS=$((PASS + 1))
+	printf 'PASS %s\n' "$1"
+}
+fail() {
+	FAIL=$((FAIL + 1))
+	printf 'FAIL %s\n' "$1"
+}
+check() { # $1 label, $2... a command whose exit status decides the check
+	if "${@:2}" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi
+}
+
+# ---------------------------------------------------------------- fixtures
+
+stub() { # $1 name; the body comes on stdin; the stub logs its call to $C/calls.log first
+	{
+		printf '#!/usr/bin/env bash\n'
+		printf 'C=%q\n' "$C"
+		printf '%s\n' 'echo "${0##*/} $*" >>"$C/calls.log"'
+		cat
+	} >"$C/bin/$1"
+	chmod +x "$C/bin/$1"
+}
+
+newcase() { # $1 case name, $2 the role chezmoi gives (FAIL: chezmoi exits 1); sets C
+	C=$ROOT/$1
+	mkdir -p "$C/home/.config/cargo-crates" "$C/home/.config/gup" "$C/bin"
+	: >"$C/calls.log"
+	: >"$C/cargo_installed"
+	: >"$C/gup_installed"
+	printf '%s\n' "$2" >"$C/role"
+	ln -s "$REAL_JQ" "$C/bin/jq"
+	stub chezmoi <<'EOF'
+if [ "$1" = execute-template ]; then
+	role=$(cat "$C/role")
+	if [ "$role" = FAIL ]; then
+		echo "chezmoi: stub: no configuration" >&2
+		exit 1
+	fi
+	printf '%s' "$role"
+fi
+exit 0
+EOF
+	stub cargo <<'EOF'
+add() { grep -qx -- "$1" "$C/cargo_installed" || echo "$1" >>"$C/cargo_installed"; }
+case $1 in
+install)
+	if [ "${2:-}" = --list ]; then
+		sort "$C/cargo_installed" | while read -r name; do printf '%s v1.0.0:\n    %s\n' "$name" "$name"; done
+		exit 0
+	fi
+	shift
+	for a in "$@"; do case $a in -*) ;; *) add "$a" ;; esac; done
+	;;
+binstall)
+	shift
+	for a in "$@"; do case $a in -*) ;; *) add "$a" ;; esac; done
+	;;
+uninstall)
+	grep -vx -- "$2" "$C/cargo_installed" >"$C/cargo_installed.new"
+	mv "$C/cargo_installed.new" "$C/cargo_installed"
+	;;
+esac
+exit 0
+EOF
+	stub cargo-binstall <<<'exit 0'
+	stub go <<'EOF'
+if [ "$1" = install ]; then
+	path=${2%@*}
+	echo "${path##*/} $path" >>"$C/gup_installed"
+fi
+exit 0
+EOF
+	stub gup <<'EOF'
+case $1 in
+list)
+	if [ "${2:-}" = --json ]; then
+		jq -Rn '[inputs | split(" ") | {name: .[0], import_path: .[1]}]' "$C/gup_installed"
+	else
+		while read -r name path; do echo "$name: $path@v1.0.0"; done <"$C/gup_installed"
+	fi
+	;;
+remove)
+	shift
+	[ "$1" = -f ] && shift
+	for n in "$@"; do
+		awk -v n="$n" '$1 != n' "$C/gup_installed" >"$C/gup_installed.new"
+		mv "$C/gup_installed.new" "$C/gup_installed"
+	done
+	;;
+export)
+	jq -Rn '{schema_version: 1, packages: [inputs | split(" ") | {name: .[0], import_path: .[1], version: "v1.0.0", channel: "latest"}]}' \
+		"$C/gup_installed" >"$3"
+	;;
+esac
+exit 0
+EOF
+	stub mise <<<'exit 0'
+	stub curl <<'EOF'
+echo "curl: (22) stub: no network in this test" >&2
+exit 22
+EOF
+}
+
+crates_full() { printf '%s\n' "$@" >"$C/home/.config/cargo-crates/crates.conf"; }
+crates_server() { printf '%s\n' "$@" >"$C/home/.config/cargo-crates/server-crates.conf"; }
+gup_full() { # $@ tool names; each gets the import path example.com/tools/<name>
+	printf '%s\n' "$@" | jq -Rn '{schema_version: 1, packages: [inputs | {name: ., import_path: ("example.com/tools/" + .), version: "v1.0.0", channel: "latest"}]}' \
+		>"$C/home/.config/gup/gup.json"
+}
+gup_server() { printf '%s\n' "$@" >"$C/home/.config/gup/server-tools.conf"; }
+
+run() { # $1 script name; runs it in case $C, output in $C/<name>.out; returns its exit code
+	local f first
+	local -a interp
+	if [ -f "$HERE/$1" ]; then f=$HERE/$1; else f=$HERE/executable_$1; fi
+	IFS= read -r first <"$f"
+	read -r -a interp <<<"${first#\#!}"
+	env -i HOME="$C/home" PATH="$C/bin:/usr/bin:/bin" TMPDIR="$ROOT" "${interp[@]}" "$f" >"$C/$1.out" 2>&1 </dev/null
+}
+
+calls_have() { grep -qE -- "$1" "$C/calls.log"; }
+calls_lack() { ! grep -qE -- "$1" "$C/calls.log"; }
+out_has() { grep -qF -- "$2" "$C/$1.out"; }
+installed_is() { # $1 state file, $2 the names expected, sorted, one space apart
+	[ "$(awk '{print $1}' "$C/$1" | LC_ALL=C sort | tr '\n' ' ')" = "$2 " ]
+}
+nothing_installed() { [ ! -s "$C/cargo_installed" ] && [ ! -s "$C/gup_installed" ]; }
+
+# ---------------------------------------------------------------- (a) a server: cargo works from the server list
+
+newcase server_cargo server
+crates_full alpha beta gamma
+crates_server alpha beta
+printf '%s\n' beta gamma >"$C/cargo_installed"
+run cargo_converge
+check "a server, cargo_converge: exits 0" test "$?" = 0
+check "a server, cargo_converge: installs alpha, the missing server crate" calls_have '^cargo binstall( .*)? alpha( |$)'
+check "a server, cargo_converge: never asks for gamma, which only the full list names" calls_lack '^cargo (binstall|install)( .*)? gamma( |$)'
+check "a server, cargo_converge: prunes gamma" calls_have '^cargo uninstall gamma$'
+check "a server, cargo_converge: ends with exactly the server crates" installed_is cargo_installed "alpha beta"
+
+# ---------------------------------------------------------------- (b) a workstation: cargo works from the full list
+
+newcase workstation_cargo workstation
+crates_full alpha beta gamma
+crates_server alpha beta
+printf '%s\n' beta >"$C/cargo_installed"
+run cargo_converge
+check "a workstation, cargo_converge: exits 0" test "$?" = 0
+check "a workstation, cargo_converge: installs gamma from the full list" calls_have '^cargo binstall( .*)? gamma( |$)'
+check "a workstation, cargo_converge: prunes nothing" calls_lack '^cargo uninstall'
+check "a workstation, cargo_converge: ends with every crate of the full list" installed_is cargo_installed "alpha beta gamma"
+
+# ---------------------------------------------------------------- (c) a server crate that the full list lacks
+
+newcase server_cargo_unknown server
+crates_full alpha beta gamma
+crates_server alpha omega
+run cargo_converge
+check "a server crate outside the full list: cargo_converge exits 1" test "$?" = 1
+check "a server crate outside the full list: the message names it" out_has cargo_converge omega
+check "a server crate outside the full list: no install, update or prune ran" calls_lack '^(cargo (binstall|install|uninstall)|curl)'
+check "a server crate outside the full list: nothing installed" nothing_installed
+
+# ---------------------------------------------------------------- (d) a server: gup works from the server list
+
+newcase server_gup server
+gup_full alpha beta delta gup
+gup_server alpha gup
+echo "beta example.com/tools/beta" >"$C/gup_installed"
+run gup_converge
+check "a server, gup_converge: exits 0" test "$?" = 0
+check "a server, gup_converge: installs alpha" calls_have '^go install example\.com/tools/alpha@latest$'
+check "a server, gup_converge: installs gup itself with go install" calls_have '^go install example\.com/tools/gup@latest$'
+check "a server, gup_converge: never installs delta, which only gup.json names" calls_lack '^go install example\.com/tools/delta@'
+check "a server, gup_converge: prunes beta" calls_have '^gup remove -f beta$'
+check "a server, gup_converge: ends with exactly the server tools" installed_is gup_installed "alpha gup"
+
+newcase server_gup_unknown server
+gup_full alpha beta gup
+gup_server alpha zeta
+run gup_converge
+check "a server tool outside gup.json: gup_converge exits 1" test "$?" = 1
+check "a server tool outside gup.json: the message names it" out_has gup_converge zeta
+check "a server tool outside gup.json: no install, update or prune ran" calls_lack '^(go install|gup (update|remove))'
+
+# ---------------------------------------------------------------- (e) the export scripts on a server
+
+newcase server_export server
+crates_full alpha beta gamma
+gup_full alpha beta gup
+echo alpha >"$C/cargo_installed"
+echo "alpha example.com/tools/alpha" >"$C/gup_installed"
+before=$(cksum <"$C/home/.config/cargo-crates/crates.conf")
+run cargo_export
+check "a server, cargo_export: exits 1" test "$?" = 1
+check "a server, cargo_export: crates.conf untouched" test "$(cksum <"$C/home/.config/cargo-crates/crates.conf")" = "$before"
+before=$(cksum <"$C/home/.config/gup/gup.json")
+run gup_export
+check "a server, gup_export: exits 1" test "$?" = 1
+check "a server, gup_export: gup.json untouched" test "$(cksum <"$C/home/.config/gup/gup.json")" = "$before"
+check "a server, both exports: nothing added to chezmoi or git" calls_lack '^chezmoi (add|git)'
+
+# ---------------------------------------------------------------- (f) chezmoi gives no role
+
+newcase no_role FAIL
+crates_full alpha beta gamma
+crates_server alpha beta
+gup_full alpha beta gup
+gup_server alpha gup
+run cargo_converge
+check "no role, cargo_converge: exits 1" test "$?" = 1
+run gup_converge
+check "no role, gup_converge: exits 1" test "$?" = 1
+check "no role: no install, update or prune ran" calls_lack '^(cargo (binstall|install|uninstall)|go install|gup (update|remove)|curl)'
+check "no role: nothing installed" nothing_installed
+
+# ---------------------------------------------------------------- (g) cargo-binstall missing and its installer unreachable
+
+newcase server_no_binstall server
+crates_full alpha beta gamma
+crates_server alpha beta
+rm "$C/bin/cargo-binstall"
+if PATH="$C/bin:/usr/bin:/bin" command -v cargo-binstall >/dev/null; then
+	fail "no cargo-binstall: this machine has one in /usr/bin or /bin, so the case cannot run"
+else
+	run cargo_converge
+	check "no cargo-binstall, installer unreachable: cargo_converge exits 1" test "$?" = 1
+	check "no cargo-binstall, installer unreachable: the installer was asked for" calls_have '^curl '
+	check "no cargo-binstall, installer unreachable: nothing installed" nothing_installed
+fi
+
+# ---------------------------------------------------------------- summary
+
+printf 'SUMMARY: %d passed, %d failed\n' "$PASS" "$FAIL"
+if [ "$FAIL" = 0 ]; then
+	rm -rf "$ROOT"
+	exit 0
+fi
+printf 'scratch kept for inspection: %s\n' "$ROOT"
+exit 1

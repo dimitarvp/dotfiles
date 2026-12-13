@@ -7,6 +7,21 @@
 
 set -euo pipefail
 
+# crates.conf is the workstations' full list. A server follows its own subset
+# (server-crates.conf), so an export there would cut the full list down to the
+# server's crates and push it.
+role=$(chezmoi execute-template '{{ .role }}') || role=""
+case $role in
+"")
+	echo "cargo_export: chezmoi gives no role for this machine; nothing exported"
+	exit 1
+	;;
+server)
+	echo "cargo_export: this machine is a server: an export here would write its crates over the workstations' full list; nothing exported"
+	exit 1
+	;;
+esac
+
 CONFIG_FILE="${HOME}/.config/cargo-crates/crates.conf"
 CONFIG_DIR="$(dirname "$CONFIG_FILE")"
 

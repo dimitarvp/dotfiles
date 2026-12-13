@@ -224,6 +224,12 @@
       "channel": "latest"
     },
     {
+      "name": "snitch",
+      "import_path": "github.com/karol-broda/snitch",
+      "version": "v0.2.2",
+      "channel": "latest"
+    },
+    {
       "name": "staticcheck",
       "import_path": "honnef.co/go/tools/cmd/staticcheck",
       "version": "v0.7.0",

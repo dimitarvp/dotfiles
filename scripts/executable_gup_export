@@ -6,6 +6,21 @@
 
 set -euo pipefail
 
+# gup.json is the workstations' full list. A server follows its own subset
+# (server-tools.conf), so an export there would cut the full list down to the
+# server's tools and push it.
+role=$(chezmoi execute-template '{{ .role }}') || role=""
+case $role in
+"")
+	echo "gup_export: chezmoi gives no role for this machine; nothing exported"
+	exit 1
+	;;
+server)
+	echo "gup_export: this machine is a server: an export here would write its tools over the workstations' full list; nothing exported"
+	exit 1
+	;;
+esac
+
 CONFIG_FILE="${HOME}/.config/gup/gup.json"
 
 echo "=== gup_export ==="

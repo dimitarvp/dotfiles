@@ -75,6 +75,8 @@ Kitty, Alacritty and Ghostty configs, all templated for per-machine font size. F
 **Tool convergence:**
 - `cargo_converge` / `cargo_export`: sync installed Rust crates to `crates.conf` (90+ tools)
 - `gup_converge` / `gup_export`: sync installed Go tools to `gup.json` (40+ tools)
+- On a server (chezmoi role `server`) both converge scripts follow a subset instead, `server-crates.conf` and `server-tools.conf`, and stop before any install when a name there is missing from the full list; both export scripts stop there with an error
+- `tool_converge_test`: test of the four scripts against stub programs
 
 **Utilities:**
 - `fsize_histogram`: file size distribution
@@ -84,7 +86,7 @@ Kitty, Alacritty and Ghostty configs, all templated for per-machine font size. F
 
 ## Cargo crates
 
-`~/.config/cargo-crates/crates.conf` is the source of truth. `cargo_converge` installs missing, updates outdated, and prunes unlisted crates via `cargo binstall`. A crate installed from a local directory (`cargo install --path`) is left alone by the prune, and `cargo_export` keeps it out of the list. 90+ tools including ripgrep, fd, bat, eza, hyperfine, tokei, bottom, dust, bandwhich, cargo-audit, cargo-deny, cargo-expand.
+`~/.config/cargo-crates/crates.conf` is the source of truth. `cargo_converge` installs missing, updates outdated, and prunes unlisted crates via `cargo binstall`, which it fetches with upstream's installer when it is missing. A server follows `server-crates.conf`, a subset of `crates.conf`; the apply installs rustup there (`run_before_rustup-bootstrap.sh.tmpl`), and mise brings mold, the linker the cargo settings name. A crate installed from a local directory (`cargo install --path`) is left alone by the prune, and `cargo_export` keeps it out of the list. 90+ tools including ripgrep, fd, bat, eza, hyperfine, tokei, bottom, dust, bandwhich, cargo-audit, cargo-deny, cargo-expand.
 
 ## Other configs
 
@@ -132,7 +134,7 @@ chezmoi apply
 
 A fresh machine needs five programs before its first apply: `chezmoi`, `git`, an ssh client, `rage` and `jq`. The apply clones one tool from GitHub over ssh, and it merges `~/.claude/settings.json` with jq and stops without it. Debian 13 packages neither chezmoi nor rage. On Arch the ssh client is the package `openssh`, and the age tool is the package `rage-encryption`; the package `rage` is a video player.
 
-The first apply on a fresh machine is `chezmoi apply --exclude=scripts`. The scripts expect the tool chain to be installed already (rustup, pueue, OpenObserve), so the plain `chezmoi apply` follows once it is.
+The first apply on a fresh machine is `chezmoi apply --exclude=scripts`. The scripts expect the tool chain to be installed already (rustup, pueue, OpenObserve), so the plain `chezmoi apply` follows once it is. On a server the plain apply installs rustup itself.
 
 GitHub's ssh host keys ship in `~/.ssh/known_hosts_github`, so a machine that has never met GitHub can clone over ssh. When GitHub replaces a key, replace its line in `private_dot_ssh/known_hosts_github` (GitHub publishes the keys at https://api.github.com/meta, field `ssh_keys`) and apply on every machine.
 

@@ -87,6 +87,11 @@ peco = "latest"
 # 2026.9.12 (the mac lags), natscli has no registry entry at all.
 "github:nats-io/nats-server" = "latest"
 "github:nats-io/natscli" = "latest"
+{{- if ne .chezmoi.os "darwin" }}
+# mold on every Linux machine, servers too: dot_cargo/config.toml links every Linux build with it,
+# so a crate built from source fails without it; mold has no macOS build
+mold = "latest"
+{{- end }}
 {{- if ne .role "server" }}
 # node: the newest for the tools, then the exact versions that repositories pin in their
 # .nvmrc; those repositories run their package manager under `mise exec node@<pin>`. Named
@@ -150,8 +155,6 @@ tlrc = "latest"
 "github:bvaisvil/zenith" = "latest"
 {{- if ne .chezmoi.os "darwin" }}
 "aqua:remoteoss/dexter" = "latest"
-# mold: the linker dot_cargo/config.toml names for Linux builds; mold has no macOS build
-mold = "latest"
 # btop: upstream ships Linux binaries only (no macOS or BSD builds); brew keeps it on the Mac
 btop = "latest"
 # AtomicParsley: yt-dlp embeds mp4 covers with it; the release zips carry no architecture in

@@ -4,12 +4,16 @@
 #
 # 0. Build the locally built tools from their source directories
 #    (~/.config/gup/local_sources, one directory per line)
-# 1. Install only missing tools (compare gup list vs gup.json)
+# 1. Install only missing tools (compare gup list with the configured set)
 # 2. Update all installed tools to latest
 # 3. Prune tools not in config
 # 4. (removed: auto-export was dangerous — use gup_export manually)
 #
-# The source of truth is always ~/.config/gup/gup.json (managed by chezmoi)
+# The source of truth is ~/.config/gup/gup.json (managed by chezmoi). The
+# configured set follows the machine's chezmoi role: a workstation gets every
+# tool of gup.json; a server gets the tools named in
+# ~/.config/gup/server-tools.conf, and gup.json must list each of them (it
+# gives the import path).
 #
 # Failures are collected and reported at the end; one failing tool won't stop
 # the rest (a tool whose repo is briefly unreachable must not block updates
@@ -22,10 +26,16 @@ declare -a local_failures=()
 update_failed=false
 prune_failed=false
 
+if ! role=$(chezmoi execute-template '{{ .role }}') || [[ -z "$role" ]]; then
+	echo "ERROR: chezmoi gives no role for this machine; nothing was installed"
+	exit 1
+fi
+
 eval "$(mise activate zsh --shims)"
 export GOBIN="$HOME/go/bin"
 
 CONFIG_FILE="${HOME}/.config/gup/gup.json"
+SERVER_LIST="${HOME}/.config/gup/server-tools.conf"
 
 if [[ ! -f "$CONFIG_FILE" ]]; then
 	echo "ERROR: Config file not found: $CONFIG_FILE"
@@ -34,8 +44,27 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
 fi
 
 echo "=== gup_converge ==="
+echo "Role: $role"
 echo "Config: $CONFIG_FILE"
 echo ""
+
+# Get sorted list of tool names from config; on a server, the server list
+configured=$(jq -r '.packages[].name' "$CONFIG_FILE" | sort)
+if [[ "$role" == server ]]; then
+	if [[ ! -f "$SERVER_LIST" ]]; then
+		echo "ERROR: Config file not found: $SERVER_LIST"
+		echo "Run 'chezmoi apply' first to create it."
+		exit 1
+	fi
+	echo "Server list: $SERVER_LIST"
+	unknown=$(comm -23 <(sort -u "$SERVER_LIST") <(echo "$configured"))
+	if [[ -n "$unknown" ]]; then
+		echo "ERROR: tools in $SERVER_LIST that $CONFIG_FILE lacks: ${(f)unknown}; nothing was installed"
+		exit 1
+	fi
+	configured=$(sort -u "$SERVER_LIST")
+	echo ""
+fi
 
 # 0. Locally built tools. gup cannot fetch them (see below), so each one is
 # built from its source directory with `go install .`, which does nothing when
@@ -78,13 +107,10 @@ installed=$(gup list 2>/dev/null | awk -F: '{gsub(/^[ \t]+|[ \t]+$/, "", $1); pr
 local_tools=("${(@f)$(gup list --json 2>/dev/null |
 	jq -r '.[] | select(.import_path | split("/")[0] | test("\\.") | not) | .name' | sort)}")
 local_tools=(${local_tools:#}) # drop the empty element a no-match yields
-if (( ${#local_tools} )); then
+if ((${#local_tools})); then
 	echo "Local (not fetchable, left alone by gup): ${local_tools[*]}"
 	echo ""
 fi
-
-# Get sorted list of tool names from config
-configured=$(jq -r '.packages[].name' "$CONFIG_FILE" | sort)
 
 # 1. Install only missing tools
 echo ">>> Phase 1: Installing missing tools..."
@@ -108,7 +134,7 @@ echo ""
 # 2. Update all installed tools to latest
 echo ">>> Phase 2: Updating all tools to latest..."
 update_args=()
-(( ${#local_tools} )) && update_args=(--exclude "${(j:,:)local_tools}")
+((${#local_tools})) && update_args=(--exclude "${(j:,:)local_tools}")
 if ! gup update "${update_args[@]}"; then
 	echo "[FAILED] update phase had errors (see above)"
 	update_failed=true
@@ -137,10 +163,10 @@ echo ""
 
 # NOTE: do NOT auto-export here. If gup update fails, the config would be
 # overwritten with only surviving tools. Run gup_export manually instead.
-if (( ${#install_failures[@]} )) || (( ${#local_failures[@]} )) || [[ "$update_failed" == true ]] || [[ "$prune_failed" == true ]]; then
+if ((${#install_failures[@]})) || ((${#local_failures[@]})) || [[ "$update_failed" == true ]] || [[ "$prune_failed" == true ]]; then
 	echo "=== FAILURES ==="
-	(( ${#local_failures[@]} )) && printf 'local build: %s\n' "${local_failures[@]}"
-	(( ${#install_failures[@]} )) && printf 'install: %s\n' "${install_failures[@]}"
+	((${#local_failures[@]})) && printf 'local build: %s\n' "${local_failures[@]}"
+	((${#install_failures[@]})) && printf 'install: %s\n' "${install_failures[@]}"
 	[[ "$update_failed" == true ]] && echo "update phase had errors"
 	[[ "$prune_failed" == true ]] && echo "prune had errors"
 	exit 1

@@ -10,3 +10,5 @@ btop
 sysstat
 # the login shell; marked as explicitly installed here, so it stays when a package that needed it leaves
 zsh
+# sums, counts and groups over the columns of text tables, for table work in scripts
+datamash

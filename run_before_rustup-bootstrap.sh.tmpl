@@ -1,0 +1,14 @@
+{{ if eq .role "server" -}}
+#!/bin/sh
+# Bootstrap rustup on a server when it is missing: the stable toolchain, profile minimal, with clippy
+# and rustfmt. The shell's PATH files stay as they are: dot_zshenv puts ~/.cargo/bin on PATH.
+set -eu
+[ -x "$HOME/.cargo/bin/rustup" ] && exit 0
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+	sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable --component clippy,rustfmt
+# sh has no pipefail: a failed download shows here
+[ -x "$HOME/.cargo/bin/rustup" ] || {
+	echo "rustup bootstrap: rustup is still missing after its installer ran" >&2
+	exit 1
+}
+{{ end -}}

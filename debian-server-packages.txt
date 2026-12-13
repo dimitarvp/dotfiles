@@ -2,9 +2,9 @@
 # run_onchange_after_debian-packages.sh.tmpl installs the missing ones at the next chezmoi apply; it
 # never upgrades or removes a package. A tool that mise, cargo or gup brings to servers stays out.
 htop
-# btop and atuin come from here on a Debian server; a workstation gets btop by mise and atuin by cargo
+# btop comes from here on a Debian server; a workstation gets it by mise. atuin stays out: cargo
+# brings it to every machine
 btop
-atuin
 # iostat, mpstat, pidstat, sar; its data collection stays off, as the package sets it
 sysstat
 # the login shell: run_once_after_zsh-login-shell.sh.tmpl makes it one after this list is installed
@@ -13,3 +13,5 @@ zsh
 vim
 # copies of a folder tree between machines, in two passes
 rsync
+# sums, counts and groups over the columns of text tables, for table work in scripts
+datamash

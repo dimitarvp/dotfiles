@@ -2,13 +2,17 @@
 #
 # cargo_converge - Converge cargo-installed crates to match the config
 #
-# 1. Install missing crates from config (using binstall for speed); a crate
-#    whose plain install fails gets a second try from its source
+# 0. Fetch cargo-binstall with its upstream installer when it is missing
+# 1. Install missing crates from config with binstall; a crate whose plain
+#    install fails gets a second try from its source
 # 2. Update all installed crates to latest; when that fails, each crate is
 #    updated on its own and gets the same second try
 # 3. Prune crates not in config
 #
-# The source of truth is always ~/.config/cargo-crates/crates.conf (managed by chezmoi)
+# The config follows the machine's chezmoi role. A workstation follows
+# ~/.config/cargo-crates/crates.conf, the full list. A server follows
+# server-crates.conf beside it, and every name there must also stand in the
+# full list. chezmoi manages both files.
 #
 # A crate installed from a local directory (`cargo install --path DIR`) stays
 # out of the config, because binstall would fetch its name from crates.io. The
@@ -18,15 +22,17 @@
 
 set -uo pipefail
 
-CONFIG_FILE="${HOME}/.config/cargo-crates/crates.conf"
+FULL_LIST="${HOME}/.config/cargo-crates/crates.conf"
+BINSTALL_INSTALLER=https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh
 
-# Use binstall if available, fall back to cargo install
-if command -v cargo-binstall &>/dev/null; then
-	INSTALL_CMD=(cargo binstall -y)
+if ! role=$(chezmoi execute-template '{{ .role }}') || [[ -z "$role" ]]; then
+	echo "ERROR: chezmoi gives no role for this machine; nothing was installed"
+	exit 1
+fi
+if [[ "$role" == server ]]; then
+	CONFIG_FILE="${HOME}/.config/cargo-crates/server-crates.conf"
 else
-	INSTALL_CMD=(cargo install)
-	echo "NOTE: cargo-binstall not found, using cargo install (slower, may fail to compile)"
-	echo ""
+	CONFIG_FILE=$FULL_LIST
 fi
 
 # Track failures
@@ -34,7 +40,7 @@ declare -a install_failures=()
 declare -a update_failures=()
 declare -a prune_failures=()
 
-# Install or update one crate with INSTALL_CMD (for a crate that is current it
+# Install or update one crate with binstall (for a crate that is current it
 # ends quickly). A crate whose plain command fails gets a second try. Since
 # Rust 1.100, `cargo install` builds a crate with the Cargo.lock packaged in
 # it, so an old crate keeps dependency versions this system can no longer
@@ -45,7 +51,7 @@ declare -a prune_failures=()
 # Returns 0 when the crate ended installed, 1 when both tries failed.
 install_crate() {
 	local crate=$1 src_dir version rc=0
-	if "${INSTALL_CMD[@]}" "$crate"; then
+	if cargo binstall -y "$crate"; then
 		echo "[OK] $crate is installed and current"
 	else
 		echo "[SECOND TRY] $crate: plain install failed; building its newest source with updated dependencies"
@@ -65,14 +71,34 @@ install_crate() {
 }
 
 echo "=== cargo_converge ==="
+echo "Role: $role"
 echo "Config: $CONFIG_FILE"
-echo "Install command: ${INSTALL_CMD[*]}"
 echo ""
 
-if [[ ! -f "$CONFIG_FILE" ]]; then
-	echo "ERROR: Config file not found: $CONFIG_FILE"
-	echo "Run 'chezmoi apply' first to create it, or 'cargo_export' to generate from current state."
+for f in "$FULL_LIST" "$CONFIG_FILE"; do
+	if [[ ! -f "$f" ]]; then
+		echo "ERROR: Config file not found: $f"
+		echo "Run 'chezmoi apply' first to create it."
+		exit 1
+	fi
+done
+
+# Every crate of a server's list must stand in the full list (on a workstation
+# both are the same file).
+unknown=$(comm -23 <(sort -u "$CONFIG_FILE") <(sort -u "$FULL_LIST"))
+if [[ -n "$unknown" ]]; then
+	echo "ERROR: crates in $CONFIG_FILE that $FULL_LIST lacks: ${(f)unknown}; nothing was installed"
 	exit 1
+fi
+
+# Without cargo-binstall every crate would compile from source.
+if ! command -v cargo-binstall &>/dev/null; then
+	echo ">>> Phase 0: cargo-binstall is missing; fetching it with its upstream installer..."
+	if ! curl -L --proto '=https' --tlsv1.2 -sSf "$BINSTALL_INSTALLER" | bash || ! command -v cargo-binstall &>/dev/null; then
+		echo "ERROR: cargo-binstall could not be fetched, or it is not on PATH (~/.cargo/bin); nothing was installed"
+		exit 1
+	fi
+	echo ""
 fi
 
 # Get sorted list of configured crate names
@@ -107,43 +133,31 @@ else
 fi
 echo ""
 
-# 2. Update all installed crates. With binstall: one resolve over every
-# configured crate, a binary download where a newer version exists, a skip
-# where the installed one is current; a crate without a binary release
-# compiles (binstall's own fallback) and the run log says so. Without
-# binstall: cargo install-update, which compiles every update. Both are one
-# call for all crates, and a failed call does not say which crate failed
-# (binstall stops at the first failure unless told to continue, so later
-# crates may stay un-updated). After a failed call every configured crate
-# gets its own install_crate run: a current crate ends quickly, a crate whose
-# update fails gets the second try. A crate that failed to install in phase 1
-# is left out: it is reported there, and with it in the list the call for all
-# crates would fail on every run.
+# 2. Update all installed crates: one binstall resolve over every configured
+# crate, a binary download where a newer version exists, a skip where the
+# installed one is current; a crate without a binary release compiles
+# (binstall's own fallback) and the run log says so. It is one call for all
+# crates, and a failed call does not say which crate failed (binstall stops
+# at the first failure unless told to continue, so later crates may stay
+# un-updated). After a failed call every configured crate gets its own
+# install_crate run: a current crate ends quickly, a crate whose update fails
+# gets the second try. A crate that failed to install in phase 1 is left out:
+# it is reported there, and with it in the list the call for all crates would
+# fail on every run.
 echo ">>> Phase 2: Updating all crates to latest..."
 declare -a to_update=(${(f)configured})
 to_update=(${to_update:|install_failures})
-declare -a update_cmd=()
 if [[ ${#to_update[@]} -eq 0 ]]; then
 	echo "Nothing to update."
-elif command -v cargo-binstall &>/dev/null; then
-	update_cmd=(cargo binstall -y "${to_update[@]}")
-elif command -v cargo-install-update &>/dev/null; then
-	update_cmd=(cargo install-update -a)
+elif cargo binstall -y "${to_update[@]}"; then
+	echo "[OK] Update completed"
 else
-	echo "WARNING: neither cargo-binstall nor cargo-install-update found. Skipping updates."
-fi
-
-if [[ ${#update_cmd[@]} -gt 0 ]]; then
-	if "${update_cmd[@]}"; then
-		echo "[OK] Update completed"
-	else
-		echo "[RETRY] Update of all crates at once failed; each crate now gets its own turn"
-		for crate in "${to_update[@]}"; do
-			echo "[UPDATE] $crate"
-			install_crate "$crate" || update_failures+=("$crate")
-			echo ""
-		done
-	fi
+	echo "[RETRY] Update of all crates at once failed; each crate now gets its own turn"
+	for crate in "${to_update[@]}"; do
+		echo "[UPDATE] $crate"
+		install_crate "$crate" || update_failures+=("$crate")
+		echo ""
+	done
 fi
 echo ""
 
