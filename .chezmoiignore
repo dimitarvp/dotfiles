@@ -89,3 +89,7 @@ scripts/capture_status
 scripts/s1_health
 scripts/zpool_reopen
 {{ end }}
+
+{{ if not (and (eq .role "server") (eq .distro "debian")) }}
+.local/share/debian-server-reference
+{{ end }}
