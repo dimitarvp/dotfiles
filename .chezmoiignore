@@ -95,3 +95,7 @@ scripts/zpool_reopen
 {{ if not (and (eq .role "server") (eq .distro "debian")) }}
 .local/share/debian-server-reference
 {{ end }}
+
+{{ if ne .role "server" }}
+scripts/update.taskfile.yml
+{{ end }}

@@ -1,0 +1,7 @@
+{{- if and (eq .role "server") (eq .distro "debian") -}}
+{{- include ".server-files/update.taskfile.debian.yml.age" | decrypt -}}
+{{- else if and (eq .role "server") (eq .distro "manjaro") -}}
+{{- include ".server-files/update.taskfile.manjaro.yml.age" | decrypt -}}
+{{- else -}}
+{{- fail (printf "scripts/update.taskfile.yml.tmpl: no update task file for role %q and distro %q; add its encrypted payload to .server-files" .role .distro) -}}
+{{- end -}}

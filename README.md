@@ -2,7 +2,7 @@
 
 Managed with [chezmoi](https://www.chezmoi.io/). Targets macOS and Linux; templates branch on the OS, and one maintenance script (`pacman_orphan_sweep`) is for Arch-based distributions.
 
-Private files are encrypted with [age](https://age-encryption.org/) through [rage](https://github.com/str4d/rage), using an SSH key (`~/.ssh/dotfiles`). Encrypted source files carry the `encrypted_` prefix and the `.age` suffix.
+Private files are encrypted with [age](https://age-encryption.org/) through [rage](https://github.com/str4d/rage), using an SSH key (`~/.ssh/dotfiles`). Encrypted source files carry the `encrypted_` prefix and the `.age` suffix; the payloads in `.server-files/`, which a template decrypts at apply time, carry only the suffix.
 
 ## Shell (zsh)
 
@@ -98,6 +98,7 @@ Kitty, Alacritty and Ghostty configs, all templated for per-machine font size. F
 | `private_dot_config/pnpm/config.yaml` | pnpm: install scripts off, 7-day release age; macOS reaches it through the symlink under `Library/Preferences/pnpm` |
 | `scripts/executable_build_dep` | The one sanctioned way to run a dependency's install scripts: inspect, type yes, build one package inside a cage (sandbox-exec on macOS, bwrap on Linux), one log line per run; `build_dep_test` is its acceptance test, escape attempts included |
 | `private_dot_config/pueue/pueue.yml` | pueue daemon and client settings; `PUEUE_CONFIG_PATH` in `dot_zshenv` points every OS at it; the apply step enables the login daemon (systemd user unit on Linux, launchd agent on macOS) and creates the groups heavy (1) and light (3); the callback writes the run ledger |
+| `scripts/update.taskfile.yml.tmpl` | A server's update task file for go-task (`update_via_gotask` runs it), on the server role only: the encrypted payload for its distro from `.server-files/`, byte for byte; change a payload with `chezmoi decrypt` and `chezmoi encrypt`, never on the server |
 | `scripts/executable_pueue_ledger_record` | Run ledger: pueue's callback writes one JSON record per finished task (verdict, exit code, 50-line log tail) to `~/.local/state/pueue_ledger/records.jsonl` |
 | `scripts/executable_drive_check` | One check for any drive before it is trusted or paid for: identity, SMART health, the drive's own short self-test and a read sample through `smartctl --json`, then one verdict (ACCEPT, LOOK CLOSER or REJECT) with each reason; it never writes to the drive; with no arguments it is a guided check of about half a minute (which drive, health data, three reads, no self-test) that ends in TAKE IT, DO NOT TAKE IT, YOUR CALL or COULD NOT CHECK IT; `drive_check_test` is its test |
 | `private_dot_config/atuin/config.toml` | Fuzzy history search, compact style, preview |

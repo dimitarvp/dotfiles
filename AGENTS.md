@@ -25,6 +25,13 @@ workbench. Everything committed here is world-readable, forever, git history inc
 
 - `.chezmoiignore` lists what chezmoi must not deploy into `$HOME`. `AGENTS.md`, `CLAUDE.md`
   and `README.md` are in it; a new top-level file goes there too.
+- `.server-files/` holds encrypted payloads that a template reads at apply time with `include`
+  and `decrypt`. chezmoi skips a source name that starts with a dot, so they are no targets and
+  need no line in `.chezmoiignore`. Each server's `~/scripts/update.taskfile.yml` is one of
+  them, one per distro, written by `scripts/update.taskfile.yml.tmpl` on the server role only.
+  Change a payload here, never on the server (its update run applies with `--force`):
+  `chezmoi decrypt` it to a file outside this repository, edit that file, `chezmoi encrypt
+  --output .server-files/<payload>` it back, delete the plaintext.
 - Edit source files here, never the rendered copies in `$HOME`. Apply with `chezmoi apply …`.
   The config template `.chezmoi.toml.tmpl` pins the file mask, so the calling shell's umask
   does not matter. After a change of that template, run `chezmoi init` on each machine.
