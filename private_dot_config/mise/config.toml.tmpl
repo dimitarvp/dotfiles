@@ -142,6 +142,10 @@ rust-analyzer = "latest"
 pnpm = { version = "latest", minimum_release_age = "24h" }
 # developer CLIs moved off brew/pacman/apt onto the mise lane (one owner per tool)
 shellcheck = "latest"
+# actionlint: checks GitHub Actions workflow files (their shell steps go through shellcheck).
+# By its full name: mise marks the short name `actionlint` as deprecated in favour of another
+# program (jdx/jactionlint, which also runs and rewrites workflows).
+"aqua:rhysd/actionlint" = "latest"
 jq = "latest"
 aws-cli = "latest"
 duckdb = "latest"
