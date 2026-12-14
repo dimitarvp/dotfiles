@@ -105,7 +105,8 @@ scripts/update.taskfile.yml
 {{ end }}
 
 {{ $cage := joinPath .chezmoi.homeDir ".local/share/flatpak/overrides/org.mozilla.firefox" }}
-{{ if not (and (stat $cage) (contains "xdg-run/p11-kit/pkcs11" (include $cage))) }}
+{{ $wrap := joinPath .chezmoi.homeDir ".local/lib/pkcs11-spare-slot/libpkcs11_spare_slot.so" }}
+{{ if not (and (stat $cage) (stat $wrap) (contains "xdg-run/p11-kit/pkcs11" (include $cage))) }}
 .config/systemd/user/p11-kit-server.socket.d
 .config/systemd/user/p11-kit-server@.service
 {{ end }}
