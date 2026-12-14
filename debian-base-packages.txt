@@ -16,6 +16,8 @@ hdparm
 lsscsi
 # disk benchmarks with a chosen read and write pattern
 fio
+# mkfs.exfat, fsck.exfat: make and check an exFAT file system (the kernel only mounts one)
+exfatprogs
 # a network card: its link speed, its driver, its counters
 ethtool
 # network packets on an interface, captured and decoded
