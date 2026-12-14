@@ -5,7 +5,7 @@
 # 0. Build the locally built tools from their source directories
 #    (~/.config/gup/local_sources, one directory per line)
 # 1. Install only missing tools (compare gup list with the configured set)
-# 2. Update all installed tools to latest
+# 2. Update all installed tools to latest, except those ~/.config/gup/held.conf holds
 # 3. Prune tools not in config
 # 4. (removed: auto-export was dangerous — use gup_export manually)
 #
@@ -112,6 +112,31 @@ if ((${#local_tools})); then
 	echo ""
 fi
 
+# Held tools: a tool whose maker no longer ships a Go command at @latest stays at the
+# version that HELD_FILE names ("NAME VERSION" per line, # starts a comment). A held tool is
+# installed at that version when it is missing and is left out of the update; the prune keeps
+# it like every configured tool.
+HELD_FILE="${HOME}/.config/gup/held.conf"
+typeset -A held=()
+if [[ -f "$HELD_FILE" ]]; then
+	while read -r name version rest; do
+		[[ -z "$name" || "$name" == \#* ]] && continue
+		if [[ -z "$version" || "$version" == \#* ]]; then
+			echo "ERROR: $HELD_FILE names $name without a version; nothing was installed"
+			exit 1
+		fi
+		held[$name]=$version
+	done <"$HELD_FILE"
+fi
+held_installed=()
+for name in ${(k)held}; do
+	[[ $'\n'"$installed"$'\n' == *$'\n'"$name"$'\n'* ]] && held_installed+=("$name")
+done
+if ((${#held})); then
+	echo "Held at a fixed version (never updated): ${(kv)held}"
+	echo ""
+fi
+
 # 1. Install only missing tools
 echo ">>> Phase 1: Installing missing tools..."
 to_install=$(comm -23 <(echo "$configured") <(echo "$installed"))
@@ -122,8 +147,9 @@ else
 	while IFS= read -r name; do
 		# Look up import_path from the JSON
 		import_path=$(jq -r --arg n "$name" '.packages[] | select(.name == $n) | .import_path' "$CONFIG_FILE")
-		echo "[INSTALL] $name ($import_path@latest)"
-		if ! go install "${import_path}@latest"; then
+		at=${held[$name]:-latest}
+		echo "[INSTALL] $name ($import_path@$at)"
+		if ! go install "${import_path}@${at}"; then
 			echo "[FAILED] $name"
 			install_failures+=("$name")
 		fi
@@ -134,7 +160,8 @@ echo ""
 # 2. Update all installed tools to latest
 echo ">>> Phase 2: Updating all tools to latest..."
 update_args=()
-((${#local_tools})) && update_args=(--exclude "${(j:,:)local_tools}")
+not_updated=("${local_tools[@]}" "${held_installed[@]}")
+((${#not_updated})) && update_args=(--exclude "${(j:,:)not_updated}")
 if ! gup update "${update_args[@]}"; then
 	echo "[FAILED] update phase had errors (see above)"
 	update_failed=true
