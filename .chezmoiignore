@@ -103,3 +103,9 @@ scripts/update.taskfile.yml
 {{ if not (or (lookPath "htop") (stat (joinPath .chezmoi.homeDir ".config/htop/htoprc"))) }}
 .config/htop
 {{ end }}
+
+{{ $cage := joinPath .chezmoi.homeDir ".local/share/flatpak/overrides/org.mozilla.firefox" }}
+{{ if not (and (stat $cage) (contains "xdg-run/p11-kit/pkcs11" (include $cage))) }}
+.config/systemd/user/p11-kit-server.socket.d
+.config/systemd/user/p11-kit-server@.service
+{{ end }}

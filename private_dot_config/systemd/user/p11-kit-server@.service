@@ -1,0 +1,12 @@
+# One connection of a caged program (Firefox) to the card library. `p11-kit remote` with a module
+# path serves OpenSC directly, so the program's own question "is there a new slot?" reaches OpenSC,
+# and OpenSC looks for card readers afresh each time.
+[Unit]
+Description=Card library (OpenSC) for one connection of a caged program
+Documentation=man:p11-kit(8)
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/p11-kit remote /usr/lib/pkcs11/opensc-pkcs11.so
+StandardInput=socket
+StandardError=journal
