@@ -1,0 +1,14 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /*
+  htop's refresh interval: `delay` counts tenths of a second, so 5 means every 0.5 s.
+  htop rewrites this file itself, so only the delay line is set here and every other
+  line stays as htop wrote it. A machine without the file gets the one line.
+*/ -}}
+{{- $cur := .chezmoi.stdin -}}
+{{- if regexMatch "(?m)^delay=" $cur -}}
+{{-   regexReplaceAll "(?m)^delay=.*$" $cur "delay=5" -}}
+{{- else -}}
+{{-   $cur -}}
+{{-   if and $cur (not (hasSuffix "\n" $cur)) }}{{ "\n" }}{{ end -}}
+delay=5
+{{ end -}}

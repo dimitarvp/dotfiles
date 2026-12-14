@@ -99,3 +99,7 @@ scripts/zpool_reopen
 {{ if ne .role "server" }}
 scripts/update.taskfile.yml
 {{ end }}
+
+{{ if not (or (lookPath "htop") (stat (joinPath .chezmoi.homeDir ".config/htop/htoprc"))) }}
+.config/htop
+{{ end }}
