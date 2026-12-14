@@ -86,9 +86,9 @@ scripts/fleet_archive
 
 {{ if not (and (hasKey . "etc_reference") .etc_reference) }}
 .local/share/etc-reference
-scripts/s1_capture
+scripts/config_capture
 scripts/capture_status
-scripts/s1_health
+scripts/server_health
 scripts/zpool_reopen
 {{ end }}
 

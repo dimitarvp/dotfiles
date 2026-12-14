@@ -3,8 +3,8 @@
 # Deploys the server's /etc pieces from the decrypted reference tree that
 # chezmoi writes to ~/.local/share/etc-reference. Re-runs whenever the
 # encrypted sources change (their hashes are baked in below).
-# capture service:    {{ include "dot_local/share/private_etc-reference/etc/systemd/system/encrypted_private_s1_capture.service.age" | sha256sum }}
-# capture timer:      {{ include "dot_local/share/private_etc-reference/etc/systemd/system/encrypted_private_s1_capture.timer.age" | sha256sum }}
+# capture service:    {{ include "dot_local/share/private_etc-reference/etc/systemd/system/encrypted_private_config_capture.service.age" | sha256sum }}
+# capture timer:      {{ include "dot_local/share/private_etc-reference/etc/systemd/system/encrypted_private_config_capture.timer.age" | sha256sum }}
 # panic sysctl:       {{ include "dot_local/share/private_etc-reference/etc/sysctl.d/encrypted_private_90-panic-reboot.conf.age" | sha256sum }}
 # wan1:               {{ include "dot_local/share/private_etc-reference/etc/NetworkManager/system-connections/encrypted_private_wan1.nmconnection.age" | sha256sum }}
 # wan2:               {{ include "dot_local/share/private_etc-reference/etc/NetworkManager/system-connections/encrypted_private_wan2.nmconnection.age" | sha256sum }}
@@ -21,10 +21,10 @@
 # watchdog switch:    {{ include "dot_local/share/private_etc-reference/etc/modprobe.d/encrypted_private_intel-oc-wdt-off.conf.age" | sha256sum }}
 set -euo pipefail
 SRC="$HOME/.local/share/etc-reference/etc"
-sudo install -m 0644 "$SRC/systemd/system/s1_capture.service" "$SRC/systemd/system/s1_capture.timer" \
+sudo install -m 0644 "$SRC/systemd/system/config_capture.service" "$SRC/systemd/system/config_capture.timer" \
 	"$SRC/systemd/system/zpool_reopen@.service" /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now s1_capture.timer
+sudo systemctl enable --now config_capture.timer
 # a pool disk that drops off its link and comes back: the rule starts the unit that reopens the pool
 sudo install -m 0644 "$SRC/udev/rules.d/90-zpool-reopen.rules" /etc/udev/rules.d/
 sudo udevadm control --reload
@@ -58,7 +58,7 @@ sudo install -D -m 0644 "$SRC/modprobe.d/intel-oc-wdt-off.conf" /etc/modprobe.d/
 if systemctl cat atop.service >/dev/null 2>&1; then
 	sudo systemctl enable --now atop.service
 fi
-echo "server /etc pieces deployed; capture timer: $(systemctl is-active s1_capture.timer); trim timer: $(systemctl is-active fstrim.timer); huge pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled); network files staged (no NM reload)"
+echo "server /etc pieces deployed; capture timer: $(systemctl is-active config_capture.timer); trim timer: $(systemctl is-active fstrim.timer); huge pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled); network files staged (no NM reload)"
 {{ else -}}
 #!/bin/bash
 : # deployer for the server reference tree — no-op on this machine
