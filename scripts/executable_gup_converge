@@ -5,8 +5,9 @@
 # 0. Build the locally built tools from their source directories
 #    (~/.config/gup/local_sources, one directory per line)
 # 1. Install only missing tools (compare gup list with the configured set)
-# 2. Update all installed tools to latest, except those ~/.config/gup/held.conf holds
-# 3. Prune tools not in config
+# 2. Prune tools not in config (before the update: a tool that left the list is
+#    removed, never updated first)
+# 3. Update all installed tools to latest
 # 4. (removed: auto-export was dangerous — use gup_export manually)
 #
 # The source of truth is ~/.config/gup/gup.json (managed by chezmoi). The
@@ -112,31 +113,6 @@ if ((${#local_tools})); then
 	echo ""
 fi
 
-# Held tools: a tool whose maker no longer ships a Go command at @latest stays at the
-# version that HELD_FILE names ("NAME VERSION" per line, # starts a comment). A held tool is
-# installed at that version when it is missing and is left out of the update; the prune keeps
-# it like every configured tool.
-HELD_FILE="${HOME}/.config/gup/held.conf"
-typeset -A held=()
-if [[ -f "$HELD_FILE" ]]; then
-	while read -r name version rest; do
-		[[ -z "$name" || "$name" == \#* ]] && continue
-		if [[ -z "$version" || "$version" == \#* ]]; then
-			echo "ERROR: $HELD_FILE names $name without a version; nothing was installed"
-			exit 1
-		fi
-		held[$name]=$version
-	done <"$HELD_FILE"
-fi
-held_installed=()
-for name in ${(k)held}; do
-	[[ $'\n'"$installed"$'\n' == *$'\n'"$name"$'\n'* ]] && held_installed+=("$name")
-done
-if ((${#held})); then
-	echo "Held at a fixed version (never updated): ${(kv)held}"
-	echo ""
-fi
-
 # 1. Install only missing tools
 echo ">>> Phase 1: Installing missing tools..."
 to_install=$(comm -23 <(echo "$configured") <(echo "$installed"))
@@ -147,9 +123,8 @@ else
 	while IFS= read -r name; do
 		# Look up import_path from the JSON
 		import_path=$(jq -r --arg n "$name" '.packages[] | select(.name == $n) | .import_path' "$CONFIG_FILE")
-		at=${held[$name]:-latest}
-		echo "[INSTALL] $name ($import_path@$at)"
-		if ! go install "${import_path}@${at}"; then
+		echo "[INSTALL] $name ($import_path@latest)"
+		if ! go install "${import_path}@latest"; then
 			echo "[FAILED] $name"
 			install_failures+=("$name")
 		fi
@@ -157,21 +132,12 @@ else
 fi
 echo ""
 
-# 2. Update all installed tools to latest
-echo ">>> Phase 2: Updating all tools to latest..."
-update_args=()
-not_updated=("${local_tools[@]}" "${held_installed[@]}")
-((${#not_updated})) && update_args=(--exclude "${(j:,:)not_updated}")
-if ! gup update "${update_args[@]}"; then
-	echo "[FAILED] update phase had errors (see above)"
-	update_failed=true
-fi
-echo ""
+# 2. Prune: remove tools not in config. Before the update, so that a tool that left the
+# list is removed and never updated first: the update of a tool whose maker no longer ships
+# a Go command fails, and that failure stops the steps that wait for this script.
+echo ">>> Phase 2: Checking for tools to prune..."
 
-# 3. Prune: remove tools not in config
-echo ">>> Phase 3: Checking for tools to prune..."
-
-# Re-fetch installed list after installs/updates
+# Re-fetch installed list after the installs
 installed=$(gup list 2>/dev/null | awk -F: '{gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1}' | sort)
 to_prune=$(comm -23 <(echo "$installed") <(printf '%s\n' "$configured" "${local_tools[@]}" | sort))
 
@@ -185,6 +151,16 @@ else
 		echo "[FAILED] prune had errors"
 		prune_failed=true
 	fi
+fi
+echo ""
+
+# 3. Update all installed tools to latest
+echo ">>> Phase 3: Updating all tools to latest..."
+update_args=()
+((${#local_tools})) && update_args=(--exclude "${(j:,:)local_tools}")
+if ! gup update "${update_args[@]}"; then
+	echo "[FAILED] update phase had errors (see above)"
+	update_failed=true
 fi
 echo ""
 

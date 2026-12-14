@@ -182,12 +182,6 @@
       "channel": "latest"
     },
     {
-      "name": "kaf",
-      "import_path": "github.com/birdayz/kaf/cmd/kaf",
-      "version": "v0.2.14",
-      "channel": "latest"
-    },
-    {
       "name": "klodsync",
       "import_path": "github.com/dimitarvp/klodsync",
       "version": "v0.1.0",

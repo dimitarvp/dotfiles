@@ -157,6 +157,14 @@ tlrc = "latest"
 # zenith: the terminal system monitor, from its GitHub release tarballs (the crates.io
 # package of that name is an unrelated 2019 upload)
 "github:bvaisvil/zenith" = "latest"
+# kaf: the command line for Apache Kafka. Since 1.0.0 it is the maker's Rust program, taken
+# from the release builds (the Go versions, until 0.2.14, came through gup). The pattern keeps
+# the command line program's archive and leaves the desktop app's files out.
+{{- if eq .chezmoi.os "darwin" }}
+"github:birdayz/kaf" = { version = "latest", asset_pattern = "kaf_v*_darwin_universal.tar.gz" }
+{{- else }}
+"github:birdayz/kaf" = { version = "latest", asset_pattern = "kaf_v*_linux_amd64.tar.gz" }
+{{- end }}
 {{- if ne .chezmoi.os "darwin" }}
 "aqua:remoteoss/dexter" = "latest"
 # btop: upstream ships Linux binaries only (no macOS or BSD builds); brew keeps it on the Mac
