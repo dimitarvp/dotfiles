@@ -81,3 +81,9 @@ scripts/claude_fix_paths_to_hub
 # longer waits for a drive, so its guard drop-in goes on apply; the chat archive
 # carries a guard of its own (fleet-archive.service.d)
 .config/systemd/user/fleet-nats.service.d/10-needs-pool.conf
+
+# the old pool's reopen script, its unit and its udev rule left the source: the
+# copies that an earlier apply wrote on the server go on apply
+scripts/zpool_reopen
+.local/share/etc-reference/etc/systemd/system/zpool_reopen@.service
+.local/share/etc-reference/etc/udev/rules.d/90-zpool-reopen.rules
