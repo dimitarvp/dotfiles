@@ -16,18 +16,12 @@
 # wan2 name rule:     {{ include "dot_local/share/private_etc-reference/etc/systemd/network/encrypted_private_10-wan2.link.age" | sha256sum }}
 # huge-page rule:     {{ include "dot_local/share/private_etc-reference/etc/tmpfiles.d/encrypted_private_thp-madvise.conf.age" | sha256sum }}
 # tlp switch:         {{ include "dot_local/share/private_etc-reference/etc/tlp.d/encrypted_private_99-off.conf.age" | sha256sum }}
-# reopen unit:        {{ include "dot_local/share/private_etc-reference/etc/systemd/system/encrypted_private_zpool_reopen@.service.age" | sha256sum }}
-# reopen rule:        {{ include "dot_local/share/private_etc-reference/etc/udev/rules.d/encrypted_private_90-zpool-reopen.rules.age" | sha256sum }}
 # watchdog switch:    {{ include "dot_local/share/private_etc-reference/etc/modprobe.d/encrypted_private_intel-oc-wdt-off.conf.age" | sha256sum }}
 set -euo pipefail
 SRC="$HOME/.local/share/etc-reference/etc"
-sudo install -m 0644 "$SRC/systemd/system/config_capture.service" "$SRC/systemd/system/config_capture.timer" \
-	"$SRC/systemd/system/zpool_reopen@.service" /etc/systemd/system/
+sudo install -m 0644 "$SRC/systemd/system/config_capture.service" "$SRC/systemd/system/config_capture.timer" /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now config_capture.timer
-# a pool disk that drops off its link and comes back: the rule starts the unit that reopens the pool
-sudo install -m 0644 "$SRC/udev/rules.d/90-zpool-reopen.rules" /etc/udev/rules.d/
-sudo udevadm control --reload
 sudo install -m 0644 "$SRC/sysctl.d/90-panic-reboot.conf" /etc/sysctl.d/
 sudo sysctl -q -p /etc/sysctl.d/90-panic-reboot.conf
 # Network files are STAGED only — deliberately no NM restart/reload here

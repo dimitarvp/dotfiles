@@ -89,7 +89,6 @@ scripts/fleet_archive
 scripts/config_capture
 scripts/capture_status
 scripts/server_health
-scripts/zpool_reopen
 {{ end }}
 
 {{ if not (and (eq .role "server") (eq .distro "debian")) }}
