@@ -1,0 +1,10 @@
+#!/bin/bash
+# Arms the user timer of the NVMe health read (nvme-watch). Re-runs whenever a unit file
+# changes (their hashes are baked in below). It runs only where the setup kit has installed
+# ~/.local/bin/nvme-watch: elsewhere .chezmoiignore leaves it out with the units.
+# service: {{ include "private_dot_config/systemd/user/nvme-watch.service" | sha256sum }}
+# timer:   {{ include "private_dot_config/systemd/user/nvme-watch.timer" | sha256sum }}
+set -euo pipefail
+systemctl --user daemon-reload
+systemctl --user enable --now nvme-watch.timer
+echo "nvme-watch.timer: $(systemctl --user is-active nvme-watch.timer)"

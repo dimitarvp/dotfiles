@@ -1,0 +1,11 @@
+[Unit]
+Description=Health read of a Windows PC's NVMe boot drive, one ledger row (nvme-watch)
+# The dotfiles deploy this unit only where the setup kit has installed ~/.local/bin/nvme-watch;
+# its settings are ~/.config/nvme-watch/config.toml.
+
+[Service]
+Type=oneshot
+# the program ends its own read at 90 s (ssh's 10 s connect limit is inside it); a run that
+# still hangs ends here as a failed unit, and the timer starts the next attempt
+TimeoutStartSec=120
+ExecStart=%h/.local/bin/nvme-watch

@@ -1,0 +1,10 @@
+[Unit]
+Description=Three attempts a day at the NVMe health read (17:30, 21:30, 01:30); the program reads about once a week
+
+[Timer]
+OnCalendar=*-*-* 01,17,21:30:00
+# an attempt missed while this machine was off is not made up: the next one is hours away
+Persistent=false
+
+[Install]
+WantedBy=timers.target

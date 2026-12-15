@@ -109,3 +109,11 @@ scripts/update.taskfile.yml
 .config/systemd/user/p11-kit-server.socket.d
 .config/systemd/user/p11-kit-server@.service
 {{ end }}
+
+{{/* the NVMe health read: its units, settings and timer script only where the setup kit has installed the program */}}
+{{ if not (stat (joinPath .chezmoi.homeDir ".local/bin/nvme-watch")) }}
+.config/systemd/user/nvme-watch.service
+.config/systemd/user/nvme-watch.timer
+.config/nvme-watch
+nvme-watch.sh
+{{ end }}
