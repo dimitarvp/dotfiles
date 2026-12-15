@@ -15,7 +15,7 @@
 # The archive holds every private message: the directory is the operator's alone (0700).
 #
 # Config: ~/.config/fleet/admin.conf (chezmoi, encrypted, server only): `admin <password>`
-# and `archive <directory>` (the git repository, inside the snapshotted backup dataset).
+# and `archive <directory>` (the git repository, inside the nightly config capture's folder).
 # Needs the `nats` CLI (mise, on the unit's PATH), jq and git.
 
 set -euo pipefail
