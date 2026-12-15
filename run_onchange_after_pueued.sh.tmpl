@@ -45,7 +45,7 @@ ensure_group() {
 		pueue group add "$1" -p "$2" >/dev/null
 	fi
 }
-ensure_group heavy 1
+ensure_group heavy {{ index . "heavy_parallel" | default 1 }}
 ensure_group light 3
 # precommit: the pre-commit check chains of a repository, two side by side
 ensure_group precommit 2
