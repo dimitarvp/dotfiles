@@ -6,6 +6,9 @@ ConditionPathExistsGlob=|%h/.local/share/claude-accounts/*/.credentials.json
 
 [Service]
 Type=oneshot
+# both commands together take about a second; a run that hangs (a network call
+# that never answers) ends as a failed unit here, and the timer starts the next
+TimeoutStartSec=60
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/sh -c "echo '{}' | %h/.claude/statusline.sh >/dev/null"
 # One more run per account folder: the statusline keeps a cache file per account,

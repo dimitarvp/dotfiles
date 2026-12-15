@@ -4,5 +4,8 @@ After=fleet-nats.service
 
 [Service]
 Type=oneshot
+# a run takes about a second; one that hangs ends as a failed unit here, and the
+# timer starts the next (without a limit it would block every later run)
+TimeoutStartSec=120
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/scripts/fleet_archive
