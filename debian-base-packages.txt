@@ -40,3 +40,5 @@ lm-sensors
 pv
 # bc: decimal arithmetic in the shell; the video scripts vidaccel.sh, vidcut.sh and vid_get_level.sh call it
 bc
+# wget: a whole site for offline reading; download_site.sh calls it
+wget
