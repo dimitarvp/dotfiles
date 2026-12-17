@@ -28,6 +28,15 @@ bindkey '^[^[[C' forward-word   # ESC+Right (fallback)
 bindkey '^[^?' backward-kill-word # Alt+Backspace
 bindkey '^[[3;5~' kill-word       # Ctrl+Delete
 
+# Ctrl+L: the screen and the scrollback go, the way `clear` does it; the plain
+# widget only moves the old lines into the scrollback
+clear-screen-and-scrollback() {
+	print -rn -- $'\e[H\e[2J\e[3J' >$TTY
+	zle .reset-prompt
+}
+zle -N clear-screen-and-scrollback
+bindkey '^L' clear-screen-and-scrollback
+
 # Delete, Home and End: zsh binds them in no keymap by itself (macOS adds
 # them in /etc/zshrc, Arch ships no such file), so the keys did nothing at
 # the prompt. Home and End arrive as ^[[H and ^[[F, or as ^[OH and ^[OF from
