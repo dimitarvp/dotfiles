@@ -87,3 +87,17 @@ scripts/claude_fix_paths_to_hub
 scripts/zpool_reopen
 .local/share/etc-reference/etc/systemd/system/zpool_reopen@.service
 .local/share/etc-reference/etc/udev/rules.d/90-zpool-reopen.rules
+
+# the Borg scripts (the backups are kopia's), the kopia scripts that capture_profile.sh
+# and upload_profile.sh replaced, and the two that emptied the repository and its remotes
+# without a question
+scripts/borg_clean_cache.sh
+scripts/choose_borg_snapshot
+scripts/inspect_borg_latest_snapshot
+scripts/inspect_borg_snapshot
+scripts/list_borg_snapshots
+scripts/kopia_backup
+scripts/kopia_capture_backups
+scripts/kopia_upload_backups
+scripts/kopia_reset
+scripts/kopia_empty_remotes
