@@ -165,6 +165,10 @@ tlrc = "latest"
 {{- else }}
 "github:birdayz/kaf" = { version = "latest", asset_pattern = "kaf_v*_linux_amd64.tar.gz" }
 {{- end }}
+# md2page: turns an agent's Markdown report into one self-contained HTML page; a source that holds
+# anything outside its short list is an error with its line. A private repository: cargo fetches it
+# through git.
+"cargo:https://github.com/dimitarvp/md2page" = "tag:v0.1.0"
 {{- if ne .chezmoi.os "darwin" }}
 "aqua:remoteoss/dexter" = "latest"
 # btop: upstream ships Linux binaries only (no macOS or BSD builds); brew keeps it on the Mac
