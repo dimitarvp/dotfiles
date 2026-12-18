@@ -126,8 +126,23 @@ local function mason_outdated(registry)
   return outdated
 end
 
+-- Mason starts installs by itself at a first start, and installing a package that is being
+-- installed is an error: wait until none is in work.
+local function mason_idle(registry)
+  vim.wait(TIMEOUT, function()
+    for _, pkg in ipairs(registry.get_all_packages()) do
+      if pkg:is_installing() then
+        return false
+      end
+    end
+    return true
+  end, 500)
+end
+
 function M.mason()
-  local outdated = mason_outdated(mason_registry())
+  local registry = mason_registry()
+  mason_idle(registry)
+  local outdated = mason_outdated(registry)
   local pending = #outdated
   for _, item in ipairs(outdated) do
     if item.pkg:is_installable({ version = item.latest }) then
