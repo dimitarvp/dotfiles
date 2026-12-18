@@ -34,6 +34,8 @@ strace
 lsof
 # the hardware inventory: board, memory, disks, cards
 lshw
+# lsusb: the USB devices, their tree and the speed each one runs at
+usbutils
 # sensors: temperatures, fan speeds, voltages
 lm-sensors
 # the progress of data through a pipe
