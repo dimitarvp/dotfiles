@@ -124,7 +124,7 @@ Create `~/.config/chezmoi/chezmoi.toml`:
     kitty_font_size = 20
 ```
 
-Font sizes default to 18; `ghostty_adjust_cell_height` defaults to 0.
+Font sizes default to 18; `ghostty_adjust_cell_height` defaults to 0. `ghostty_freetype_load_flags` (for example `"no-hinting"`) becomes Ghostty's `freetype-load-flags` line on that machine; without it the line is left out.
 
 ## Setup
 
