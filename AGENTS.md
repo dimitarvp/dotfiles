@@ -36,6 +36,12 @@ workbench. Everything committed here is world-readable, forever, git history inc
   The config template `.chezmoi.toml.tmpl` pins the file mask, so the calling shell's umask
   does not matter. After a change of that template, run `chezmoi init` on each machine.
 - Shell files: `shfmt` before the first run and before committing; skip `.tmpl` files.
+- Our own code has two languages. Rust for programs (what runs unattended, holds or deletes
+  data, decides on safety, or is a tool with a name of its own); each lives in a repository of
+  its own. TypeScript run by Deno for glue (a step of an update run, a probe, a check); it
+  lives here under `scripts/`, runs with an allow-list of programs, hosts and folders (never
+  `-A`), imports libraries at exact versions, and passes `deno fmt`, `deno lint` and
+  `deno check` before a commit. Shell is for a single command.
 - Commits: subject up to 50 characters, lowercase, the what only, body wrapped at 72, no
   trailers or attribution of any kind.
 

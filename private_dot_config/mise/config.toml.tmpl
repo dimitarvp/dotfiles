@@ -136,6 +136,12 @@ rust-analyzer = "latest"
 # npm tools keep a 24h release delay (see [settings] minimum_release_age)
 "npm:repomix" = { version = "latest", minimum_release_age = "24h" }
 "npm:typescript" = { version = "latest", minimum_release_age = "24h" }
+# The type-aware linter for the fleet's TypeScript glue, at the exact versions the work
+# repositories pin: it catches what Deno's own linter cannot see (a promise nobody awaits,
+# an await on a plain value). ~/scripts/ts_check.ts runs it; workstations only, glue is
+# written and checked there.
+"npm:oxlint" = "1.90.0"
+"npm:oxlint-tsgolint" = "7.0.2005"
 "npm:prettier" = { version = "latest", minimum_release_age = "24h" }
 "npm:@redocly/cli" = { version = "latest", minimum_release_age = "24h" }
 "npm:http-server" = { version = "latest", minimum_release_age = "24h" }

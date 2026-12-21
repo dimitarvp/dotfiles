@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
+  },
+  "fmt": { "lineWidth": 120 },
+  "lint": { "rules": { "tags": ["recommended"], "include": ["eqeqeq"] } }
+}
