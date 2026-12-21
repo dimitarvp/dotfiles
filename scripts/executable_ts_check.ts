@@ -4,7 +4,8 @@
 // for the mistakes Deno's own linter cannot see: a promise nobody awaits, an await on a plain
 // value, a promise used where a plain value is expected.
 //
-// The stricter "unsafe value" rules of that linter are left out on purpose: it cannot follow
+// Its rule list is the generic part of the work repositories' own list (their React, test and
+// project rules have no place in glue). The stricter "unsafe value" rules are left out on purpose: it cannot follow
 // Deno's library imports (`jsr:…`), so every use of a library would be reported.
 //
 // Usage: deno run -q --no-prompt --allow-run=deno,oxlint --allow-read
@@ -76,7 +77,7 @@ try {
   await Deno.writeTextFile(
     `${tmp}/.oxlintrc.json`,
     JSON.stringify({
-      plugins: ["typescript"],
+      plugins: ["typescript", "oxc"],
       categories: { correctness: "error" },
       rules: {
         "typescript/no-floating-promises": "error",
@@ -84,6 +85,15 @@ try {
         "typescript/await-thenable": "error",
         "typescript/switch-exhaustiveness-check": "error",
         "typescript/only-throw-error": "error",
+        "typescript/no-base-to-string": "error",
+        "typescript/no-deprecated": "error",
+        "typescript/no-unnecessary-type-assertion": "error",
+        "typescript/no-explicit-any": "error",
+        "typescript/no-non-null-assertion": "error",
+        "oxc/no-accumulating-spread": "error",
+        "eqeqeq": "error",
+        "radix": "error",
+        "max-depth": "error",
       },
     }),
   );
