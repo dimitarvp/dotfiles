@@ -93,6 +93,7 @@ scripts/server_health
 
 {{ if not (and (eq .role "server") (eq .distro "debian")) }}
 .local/share/debian-server-reference
+scripts/agh_follow.ts
 {{ end }}
 
 {{ if ne .role "server" }}
