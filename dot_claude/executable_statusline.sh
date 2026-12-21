@@ -48,19 +48,12 @@ if [ -n "$ctx_size" ] && [ "$ctx_size" -gt "$CTX_HEADROOM" ]; then
 	ctx_pct=$(((ctx_used * 100 + ctx_max / 2) / ctx_max))
 fi
 
-# GNU vs BSD date/stat. On the mac, brew coreutils' gnubin dir shadows both
-# names in PATH with GNU-flavored ones whose -r/-f mean something else — so
-# darwin binds the system binaries by absolute path. Bare `date +%s`-style
-# calls are flavor-agnostic and stay bare.
-if [ "$(uname)" = Darwin ]; then
-	IS_DARWIN=1
-	epoch_fmt() { /bin/date -r "$1" "+$2"; }
-	stat_mtime() { /usr/bin/stat -f %m "$1" 2>/dev/null || echo 0; }
-else
-	IS_DARWIN=0
-	epoch_fmt() { date -d "@$1" "+$2"; }
-	stat_mtime() { stat -c %Y "$1" 2>/dev/null || echo 0; }
-fi
+# date and stat are the GNU ones on every machine of the fleet (on the Mac the
+# folder with MacPorts' GNU names comes first on PATH). The Mac differs only in
+# where Claude Code keeps the sign-in: its Keychain (get_token below).
+if [ "$(uname)" = Darwin ]; then IS_DARWIN=1; else IS_DARWIN=0; fi
+epoch_fmt() { date -d "@$1" "+$2"; }
+stat_mtime() { stat -c %Y "$1" 2>/dev/null || echo 0; }
 
 # Fable weekly limit via the OAuth usage endpoint, cached. The token lives in
 # the macOS Keychain on darwin (CC moves it there on login and deletes
