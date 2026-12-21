@@ -39,6 +39,24 @@ workbench. Everything committed here is world-readable, forever, git history inc
 - Commits: subject up to 50 characters, lowercase, the what only, body wrapped at 72, no
   trailers or attribution of any kind.
 
+## One set of tools
+
+- Every script and settings file here is written for one set of tools: the GNU tools (awk,
+  sed, grep, find, xargs, tar, make, coreutils, diff, patch), first on PATH in every shell of
+  every machine, and the tools of this repository's own lists (the base package lists, the
+  cargo, Go and mise lists).
+- No branch, wrapper or fallback for a BSD, older or lesser variant of a tool. A machine that
+  lacks a tool, or has an old one, gets it through its list; a tool that cannot be upgraded
+  is raised to the owner, never worked around.
+- A modern tool that does a job better replaces the legacy one for that job, on every machine
+  at once. The entry in the list carries a comment that says what the tool is for and why it
+  is there: the lists are the record of these choices.
+- A branch on the operating system stays where the difference is not a tool's variant: a
+  path, the Mac's Keychain, the sandbox program.
+- Compatibility with an older version is kept only for a mission-critical service that must
+  move smoothly between versions (the DNS filter, the photo server, ZFS), never for a
+  command-line tool.
+
 ## Tools in this workdir
 
 - An archive (zip, tar, 7z and their compressed forms) is listed, unpacked and packed with
