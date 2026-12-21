@@ -13,7 +13,11 @@ path=(
   $HOME/go/bin
   $HOME/bin
   $HOME/scripts
-  # MacPorts on the Mac (the (N) drops the entry where the directory is absent)
+  # The GNU tools come first in every shell of every machine. Linux has them in /usr/bin;
+  # on the Mac MacPorts keeps them under their plain names (awk, sed, grep, find, tar, make,
+  # date, ...) in this folder (the (N) drops an entry where the directory is absent)
+  /opt/local/libexec/gnubin(N)
+  # MacPorts on the Mac
   /opt/local/bin(N)
   /opt/local/sbin(N)
   $path

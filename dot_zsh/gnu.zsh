@@ -1,7 +1,8 @@
 # =============================================================================
 # GNU Tools (macOS)
 # =============================================================================
-# Replace BSD utilities with GNU versions on macOS.
+# ~/.zshenv already puts MacPorts' GNU names first for every shell. This file adds, for
+# an interactive shell, the Homebrew copies behind them and the manual pages.
 # Requires: os.zsh must be sourced first.
 
 if is_macos && [[ -n "$HOMEBREW_PREFIX" ]]; then
