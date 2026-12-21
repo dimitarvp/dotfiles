@@ -87,6 +87,10 @@ peco = "latest"
 # 2026.9.12 (the mac lags), natscli has no registry entry at all.
 "github:nats-io/nats-server" = "latest"
 "github:nats-io/natscli" = "latest"
+# deno on every machine, servers too, at ONE exact version: the runtime of the fleet's
+# TypeScript glue (steps of an update run, probes), each run with an allow-list of the
+# hosts, folders and programs it may reach. A new version is a change of this line.
+deno = "2.9.9"
 {{- if ne .chezmoi.os "darwin" }}
 # mold on every Linux machine, servers too: dot_cargo/config.toml links every Linux build with it,
 # so a crate built from source fails without it; mold has no macOS build
