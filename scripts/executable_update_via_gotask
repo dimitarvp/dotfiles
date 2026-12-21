@@ -26,10 +26,7 @@
 # In the run log every line of the run starts with the seconds since the run
 # began ("   42s "), taken when the line arrived, so the log shows which step
 # and which command took the time. The terminal shows no times. The clock is
-# read with awk's srand(), which every awk has: called twice without an
-# argument, the second call returns the time the first one took as its seed.
-# gawk and the BSD awk keep that time in seconds, mawk in a finer unit, so
-# now() divides a value too large for seconds by 1000 until it is seconds.
+# systime() of GNU awk, the awk of every machine of the fleet.
 
 unset GOROOT
 unsetopt multios
@@ -40,26 +37,17 @@ LOG="$LOGDIR/run-$(date +%Y%m%d-%H%M%S).log"
 
 # No `sudo -v` priming here: each step calls sudo itself.
 
-# awk's clock in whole seconds, for both awk programs below
-AWK_NOW='function now(  t) { srand(); t = srand(); while (t > 99999999999) t /= 1000; return int(t) }'
-# mawk reads a pipe in large blocks: every line would reach the terminal and the log only when the run ends, all with
-# the same second. Its -W interactive reads line by line; gawk and the BSD awk do that by themselves and do not know it
-AWK=(awk)
-[[ $(awk -W version 2>&1 </dev/null | head -n 1) == mawk* ]] && AWK=(awk -W interactive)
-
 # the run log's only writer: every line whole into the log behind its seconds; step lines also to the terminal without
 # their "[step] " prefix. Task's own lines arrive from task_lines at the end with their seconds already on them.
 log_steps() {
-	$AWK -v lf="$LOG" -v t0="$START" "$AWK_NOW"'
-		/^ *[0-9]+s task: / { print >> lf; fflush(lf); next }
-		{ printf "%5ds %s\n", now() - t0, $0 >> lf; fflush(lf); sub(/^\[[^]]+\] /, ""); print; fflush() }'
+	awk -v lf="$LOG" -v t0="$START" '/^ *[0-9]+s task: / { print >> lf; fflush(lf); next }
+		{ printf "%5ds %s\n", systime() - t0, $0 >> lf; fflush(lf); sub(/^\[[^]]+\] /, ""); print; fflush() }'
 }
 # task's own lines: to the terminal without the chatter while task runs, all of them on to log_steps (fd 3) once task has
 # ended, each behind the seconds at which it arrived
 task_lines() {
-	$AWK -v t0="$START" "$AWK_NOW"'
-		!/^task: (\[|"[^"]*" (started|finished)$|skipping execution of task: )/ { print; fflush() }
-		{ all = all sprintf("%5ds ", now() - t0) $0 "\n" } END { printf "%s", all > "/dev/fd/3" }'
+	awk -v t0="$START" '!/^task: (\[|"[^"]*" (started|finished)$|skipping execution of task: )/ { print; fflush() }
+		{ all = all sprintf("%5ds ", systime() - t0) $0 "\n" } END { printf "%s", all > "/dev/fd/3" }'
 }
 
 # each step the run log names as failed, with the lines that say what went wrong
