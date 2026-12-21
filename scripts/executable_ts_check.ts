@@ -7,8 +7,8 @@
 // The stricter "unsafe value" rules of that linter are left out on purpose: it cannot follow
 // Deno's library imports (`jsr:…`), so every use of a library would be reported.
 //
-// Usage: env -u LD_LIBRARY_PATH deno run -q --no-prompt --allow-run=deno,oxlint --allow-read
-//          --allow-env=TMPDIR --allow-write=/var/tmp,/dupka ts_check.ts FILE…
+// Usage: deno run -q --no-prompt --allow-run=deno,oxlint --allow-read
+//          --allow-env=PATH,HOME,TMPDIR --allow-write=/var/tmp,/dupka ts_check.ts FILE…
 // Its working copies go into a fresh folder under $TMPDIR, else /var/tmp, removed at the end.
 // Exit 0: every check passed. Exit 1: the lines above say which check failed on which file.
 
@@ -19,10 +19,14 @@ if (files.length === 0) {
   Deno.exit(1);
 }
 
+// Each program gets a small environment of its own. Deno starts no program whose environment
+// holds LD_LIBRARY_PATH, and on a workstation mise puts that variable into every tool it starts.
+const ENV = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", NO_COLOR: "1" };
+
 async function step(name: string, prog: string, args: string[]): Promise<boolean> {
   let out;
   try {
-    out = await new Deno.Command(prog, { args, stdout: "piped", stderr: "piped", env: { NO_COLOR: "1" } }).output();
+    out = await new Deno.Command(prog, { args, stdout: "piped", stderr: "piped", clearEnv: true, env: ENV }).output();
   } catch (e) {
     if (e instanceof Deno.errors.NotFound) {
       console.log(`skipped  ${name}: ${prog} is not on this machine`);
@@ -44,7 +48,13 @@ good = await step("types", "deno", ["check", "--config", config, ...files]) && g
 
 const tmp = await Deno.makeTempDir({ dir: Deno.env.get("TMPDIR") ?? "/var/tmp", prefix: "ts_check_" });
 try {
-  const types = await new Deno.Command("deno", { args: ["types"], stdout: "piped", stderr: "null" }).output();
+  const types = await new Deno.Command("deno", {
+    args: ["types"],
+    stdout: "piped",
+    stderr: "null",
+    clearEnv: true,
+    env: ENV,
+  }).output();
   await Deno.writeFile(`${tmp}/deno.d.ts`, types.stdout);
   for (const f of files) await Deno.copyFile(f, `${tmp}/${f.split("/").at(-1) ?? "file.ts"}`);
   await Deno.writeTextFile(
