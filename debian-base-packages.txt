@@ -46,3 +46,6 @@ pv
 bc
 # wget: a whole site for offline reading; download_site.sh calls it
 wget
+# aria2c: a download over HTTP, FTP or BitTorrent that resumes where it stopped and uses several
+# connections; for a big file or a torrent, where wget would begin again
+aria2
