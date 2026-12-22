@@ -101,3 +101,4 @@ scripts/kopia_capture_backups
 scripts/kopia_upload_backups
 scripts/kopia_reset
 scripts/kopia_empty_remotes
+scripts/agh_follow.ts
