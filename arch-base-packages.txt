@@ -47,3 +47,6 @@ wget
 # aria2c: a download over HTTP, FTP or BitTorrent that resumes where it stopped and uses several
 # connections; for a big file or a torrent, where wget would begin again
 aria2
+# libclang, the C parser that Rust's bindgen loads at build time: a crate whose bindings to a C library
+# are generated from its headers stops with "Unable to find libclang" without it
+clang
