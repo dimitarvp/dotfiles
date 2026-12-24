@@ -179,6 +179,10 @@ tlrc = "latest"
 # anything outside its short list is an error with its line. A private repository: cargo fetches it
 # through git.
 "cargo:https://github.com/dimitarvp/md2page" = "tag:v0.1.0"
+# rfetch: reads a web page, or a list of pages, through the fleet's page reader (a real browser on
+# the server); every read has a time limit and brings the page and its visible text. It took the
+# place of the zsh script of that name. A private repository: cargo fetches it through git.
+"cargo:https://github.com/dimitarvp/rfetch" = "tag:v0.1.0"
 {{- if ne .chezmoi.os "darwin" }}
 "aqua:remoteoss/dexter" = "latest"
 # btop: upstream ships Linux binaries only (no macOS or BSD builds); brew keeps it on the Mac

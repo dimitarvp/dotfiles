@@ -102,3 +102,7 @@ scripts/kopia_upload_backups
 scripts/kopia_reset
 scripts/kopia_empty_remotes
 scripts/agh_follow.ts
+
+# rfetch became a Rust program from mise's list, with a repository of its own: the zsh script
+# that an earlier apply wrote goes on apply
+scripts/rfetch
