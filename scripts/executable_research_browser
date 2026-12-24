@@ -51,7 +51,11 @@ fetch)
 	if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]; then
 		files=()
 		for f in "$name" "$name.txt"; do [ -e "$data_dir/out/$f" ] && files+=("$f"); done
-		[ ${#files[@]} -gt 0 ] && tar -C "$data_dir/out" -cf - "${files[@]}"
+		if [ ${#files[@]} -gt 0 ]; then
+			# a tar that fails ends this call with 1, never with tar's own code: its 2 would read
+			# as the reader's "bot wall"
+			tar -C "$data_dir/out" -cf - "${files[@]}" || exit 1
+		fi
 	fi
 	exit "$rc"
 	;;
