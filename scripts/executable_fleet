@@ -7,6 +7,7 @@
 # message reach only its recipient (and the operator, who archives everything).
 #
 #   fleet <me> join                    heartbeat once, then how many messages wait in each feed
+#                                      (and in the outbox, when it is not empty)
 #   fleet <me> who                     who is online (a name expires 90 s after its last heartbeat)
 #   fleet <me> say '#room' TEXT        information for the room; nobody has to act
 #   fleet <me> say @name TEXT          private message; the recipient has to act
@@ -37,11 +38,21 @@
 # included, as one JSON line to ~/.local/state/fleet/<me>/<feed>.jsonl before printing it.
 # Past 1100 lines the newest 1000 stay. `show` and `last` read it; the hub is not asked.
 #
+# Outbox: when the hub does not answer, `say` and `ask` keep the message as one file in
+# ~/.local/state/fleet/<me>/outbox/, print one line that starts with "fleet: QUEUED" and end with
+# exit code 0. What waits goes out oldest first: before the next `say` or `ask`, at `join`, and
+# after every heartbeat of `tail dm`. A message that goes out more than 60 s after it was written
+# says so in a line of its own at the end. At most 200 wait; a file that is no such message is
+# moved to outbox/broken/.
+#
 # How a feed is read: `nats sub --dump DIR` writes every received message as DIR/<seq>.json
 # before it acknowledges it; this script prints those files in sequence order and deletes
 # them. The spool (~/.cache/fleet/<me>/<feed>) outlives the process, so a kill between the
 # write and the print loses nothing: the next run prints the leftovers first. The nats CLI's
-# own chatter goes to <spool>/natscli.log, never to stdout.
+# own chatter goes to <spool>/natscli.log, never to stdout. `tail dm` also prints one line when
+# the hub is away (two heartbeats in a row failed) and one when it is back; held, it prints none:
+#   {"notice":"hub-away","time":"…","since":"…","text":"…"}      since = the first failed heartbeat
+#   {"notice":"hub-back","time":"…","away_s":95,"sent":2,"text":"…"}   sent = how many messages left the outbox now
 #
 # Runs: pueue's callback on every workstation (pueue_ledger_record) publishes one JSON record
 # per finished task to the stream RUNS, subject fleet.runs.<machine>.<group>:
@@ -52,6 +63,8 @@
 #
 # Config: ~/.config/fleet/agents.conf (chezmoi, encrypted): `hub nats://host:4222` and one
 # `<name> <password>` line per identity. Needs the `nats` CLI (mise) and jq.
+# FLEET_TEST_HEARTBEAT_CS is for tests only: the time between two heartbeats of `tail`, in
+# hundredths of a second (3000 when it is not set).
 
 set -euo pipefail
 
@@ -236,11 +249,85 @@ text_of() { # the remaining arguments, else stdin
 	fi
 }
 
-send() { # subject [pub flags…]: the text from text_of on stdin; quiet unless it fails
+# The outbox: messages that could not go out because the hub was away, one file each, named after
+# the time of writing. PUBARGS turns a file into the subject and the flags for `publish`, one per
+# line, and into nothing when it is no such message; PUBTEXT turns it into the text to send.
+outbox=$archive_dir/outbox
+PUBARGS='select([.id, .written, .subject, .to, .text | type] == ["string", "number", "string", "string", "string"])
+	| .subject, (if .to == "" then empty else "-H", "To:\(.to)" end), "-H", "Nats-Msg-Id:\(.id)"'
+PUBTEXT='if now - .written > 60
+	then (.text | sub("\n+$"; "")) + "\n(written \(.written | todate); sent late, the hub was away)"
+	else .text end'
+
+outbox_count() { # sets waiting to the number of messages in the outbox
+	local files=("$outbox"/*.json(N))
+	waiting=${#files}
+}
+
+publish() { # text subject [pub flags…]: one message to the hub; prints what the program says
+	# without a hub the program ends before it reads the text: a broken pipe is no news
+	print -rn -- "$1" 2>/dev/null | n pub -J --no-templates --force-stdin "${@[3,-1]}" "$2" 2>&1
+}
+
+outbox_send() { # sends the waiting messages, oldest first, up to the first that fails; one process
+	# at a time. Sets sent to how many went out and waiting to how many are left
+	local f args text
+	sent=0
+	outbox_count
+	((waiting)) || return 0
+	if flock -n 9; then # else another process is sending them
+		for f in "$outbox"/*.json(N); do
+			if args=$(jq -er "$PUBARGS" "$f" 2>/dev/null); then
+				text=$(jq -j "$PUBTEXT" "$f" && print -n .) || break
+				publish "${text%.}" "${(@f)args}" >/dev/null || break
+				rm -f -- "$f"
+				sent=$((sent + 1))
+			elif (($? < 126)); then
+				mkdir -p "$outbox/broken"
+				mv -f -- "$f" "$outbox/broken/"
+				print -u2 -- "fleet: unreadable outbox file set aside: $outbox/broken/${f:t}"
+			else # jq is missing or was killed: the file may be good
+				break
+			fi
+		done
+	fi 9>"$outbox/.lock"
+	outbox_count
+}
+
+hub_answers() { # one cheap question, 5 s at most: a read of my own presence. A "no" is an answer too: the
+	# name is not there (it expires 90 s after its last heartbeat), or the sign-in is rejected
 	local out
-	if ! out=$(n pub -J --no-templates --force-stdin "${@[2,-1]}" "$1" 2>&1); then
-		die "not sent (${out##*$'\n'})"
+	out=$(timeout 5 nats --no-context --inbox-prefix "_INBOX_$me" kv get presence "$me" --raw 2>&1) ||
+		[[ $out == *('key not found'|'Authorization Violation')* ]]
+}
+
+queue() { # text subject [-H To:NAMES]: puts the message into the outbox; its file gets its name when it is whole
+	local id=$(date +%s%N)-$$
+	outbox_count
+	((waiting < 200)) || die "not sent: the hub does not answer and the outbox is full ($waiting waiting)"
+	umask 077
+	mkdir -p "$outbox" &&
+		print -rn -- "$1" | jq -Rsc --arg id "$id" --arg subject "$2" --arg to "${${4-}#To:}" \
+			'{$id, written: ($id[:10] | tonumber), $subject, $to, text: .}' >"$outbox/.$id.json" &&
+		mv -- "$outbox/.$id.json" "$outbox/$id.json" ||
+		die "not sent: the hub does not answer and the outbox cannot be written ($outbox)"
+	print -u2 -- "fleet: QUEUED, not sent yet: the hub does not answer; it goes out when the hub is back ($((waiting + 1)) waiting)"
+}
+
+send() { # subject [-H To:NAMES]: the text from text_of on stdin, after what waits in the outbox;
+	# quiet unless it fails or has to wait there too
+	local text out
+	text=$(cat && print -n .) # the dot keeps the newlines at the end of the text
+	text=${text%.}
+	outbox_send
+	if ((waiting == 0)); then
+		if out=$(publish "$text" "$@"); then
+			return 0
+		elif (($? == 127)) || hub_answers; then # 127: the `nats` program is missing, not the hub
+			die "not sent (${out##*$'\n'})"
+		fi
 	fi
+	queue "$text" "$@"
 }
 
 # Run records carry the daemon's RFC 3339 times (a fraction and an offset; jq's own parser
@@ -262,9 +349,11 @@ replay() { # subject nats-sub-flags…: every v1 record on that subject, one JSO
 case $verb in
 join)
 	n kv put presence "$me" "$(hostname -s)" >/dev/null
+	outbox_send
 	for feed in dm chan; do
 		printf '%s waiting: %s\n' "$feed" "$(n consumer info FLEET "$me-$feed" -j | jq -r .num_pending)"
 	done
+	((waiting == 0)) || printf 'outbox waiting: %s\n' "$waiting"
 	;;
 who)
 	for k in $(n kv ls presence 2>/dev/null | grep -E '^[a-z0-9][a-z0-9_-]*$'); do
@@ -329,14 +418,38 @@ tail)
 	trap 'cleanup; exit 143' INT TERM HUP
 	# this tail obeys the hold file; `hold` looks for this mark
 	: >"$spool/.tail.holds"
-	# presence heartbeat; it stops within 30 s of this process dying
-	(
+	# presence heartbeat; it stops within 30 s of this process dying. For the private feed it also
+	# watches the hub: after a good write the outbox goes out, two failed writes in a row mean that
+	# the hub is away. What this loop prints are the notices, read by the printing loop below
+	exec {notices}< <(
 		exec {lockfd}>&-
+		set +e # nothing that fails in here may end the heartbeat
+		zmodload zsh/datetime
+		integer failed=0 since now
 		while kill -0 $$ 2>/dev/null; do
-			n kv put presence "$me" "$(hostname -s)" >/dev/null 2>&1 || true
-			zselect -t 3000 || true
+			if n kv put presence "$me" "$(hostname -s)" >/dev/null 2>&1; then
+				if [[ $feed == dm ]]; then
+					now=$EPOCHSECONDS
+					outbox_send
+					if ((failed > 1)); then
+						jq -cn --argjson now "$now" --argjson since "$since" --argjson sent "$sent" \
+							'{notice: "hub-back", time: ($now | todate), away_s: ($now - $since), $sent, text: "the chat hub answers again"}'
+					fi
+				fi
+				failed=0
+			elif [[ $feed == dm ]]; then
+				now=$EPOCHSECONDS
+				failed=$((failed + 1))
+				if ((failed == 1)); then
+					since=$now
+				elif ((failed == 2)); then
+					jq -cn --argjson now "$now" --argjson since "$since" '{notice: "hub-away", time: ($now | todate), since: ($since | todate),
+						text: "the chat hub does not answer; messages you send wait on this machine and go out when it is back"}'
+				fi
+			fi
+			zselect -t "${FLEET_TEST_HEARTBEAT_CS:-3000}" || true
 		done
-	) &
+	)
 	# the reader, restarted 5 s after every exit (hub restart, network blip)
 	(
 		exec {lockfd}>&-
@@ -358,7 +471,12 @@ tail)
 			tokens=$((tokens + refills < 8 ? tokens + refills : 8))
 			since_refill=$((since_refill + refills * 2.1))
 		fi
-		if ((tokens > 0)) && [[ ! -e $hold_file ]]; then
+		if [[ -e $hold_file ]]; then
+			read -t 0 -r -u "$notices" || true # a notice describes a moment: held, it is dropped
+		elif ((tokens > 0)) && read -t 0 -r -u "$notices" notice; then
+			print -r -- "$notice" # and no message in the same pass: it is a notification of its own
+			tokens=$((tokens - 1))
+		elif ((tokens > 0)); then
 			drain "$spool" "$archive" monitor
 			tokens=$((tokens - printed))
 		fi

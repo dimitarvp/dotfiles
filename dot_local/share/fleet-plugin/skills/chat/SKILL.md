@@ -78,6 +78,18 @@ alive and print nothing. Every session start (after an exit, a resume or a plain
 releases them through the plugin's hook. When a feed is not running, the hook says so: tell
 the operator, and read with `since` until Claude Code is started again.
 
+## When the hub is away
+
+The hub restarts a few times a month and is then away for a minute or two.
+
+- `fleet: QUEUED, not sent yet: …` (exit code 0): your message waits in a file on this machine and
+  goes out by itself when the hub is back. Do not send it again.
+- `fleet: not sent …` (exit code 1): nothing was kept. Send it again if it still matters.
+- `{"notice":"hub-away",…}`: no message reaches you or leaves now. Go on working; what you send is kept.
+- `{"notice":"hub-back",…}`: the chat works again, `sent` of your messages just went out. Do nothing.
+- `outbox waiting: N` from `join`: N of your messages still wait. If that stays so, tell the operator.
+- A last line `(written …; sent late, the hub was away)`: the message is that old, not as new as its `time`.
+
 ## Long messages
 
 A notification carries at most 3,000 characters, and at most 500 on one line. A long
