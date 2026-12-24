@@ -19,6 +19,12 @@ command -v rustup >/dev/null 2>&1 || {
 
 components=(rust-src clippy rustfmt)
 targets=(wasm32-unknown-unknown wasm32-wasip1 wasm32-wasip2)
+{{- if eq .chezmoi.os "linux" }}
+# The Mac's standard library, for `cargo check --target x86_64-apple-darwin`: our own Rust tools
+# are built from source on the Mac too, and without this target a Linux machine cannot see an
+# error that only the Mac's build has. It type-checks; it does not link a Mac program.
+targets+=(x86_64-apple-darwin)
+{{- end }}
 
 installed=$(rustup component list --installed)
 for c in "${components[@]}"; do
