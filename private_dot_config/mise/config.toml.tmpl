@@ -195,9 +195,11 @@ btop = "latest"
 # and zstd among them, and those would shadow the system's in a shell with mise activated.
 "vfox:jdx/vfox-postgres" = "19"
 # sysup: steps of the update run on the Arch machines. It moves the dated package snapshot
-# (a week behind Arch, held while an Arch news item is unread), updates the Flatpak programs and
-# updates single packages that come from a repository pacman does not list.
-"cargo:https://github.com/dimitarvp/sysup" = "tag:v0.4.0"
+# (a week behind Arch, held while an Arch news item is unread), updates the Flatpak programs,
+# updates single packages that come from a repository pacman does not list and programs built
+# from an AUR recipe, and builds a Flatpak program that was made here from its maker's .deb
+# again when the maker publishes a newer one.
+"cargo:https://github.com/dimitarvp/sysup" = "tag:v0.5.0"
 # ai-usagebar: the usage reader that the Claude usage item on the KDE panel and
 # claude-account's limits table both call.
 "cargo:https://github.com/akitaonrails/ai-usagebar" = "tag:v1.57.2"
