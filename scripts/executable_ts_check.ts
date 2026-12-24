@@ -10,7 +10,8 @@
 //
 // Usage: deno run -q --no-prompt --allow-run=deno,oxlint --allow-read
 //          --allow-env=PATH,HOME,TMPDIR --allow-write=/var/tmp,/dupka ts_check.ts FILE…
-// Its working copies go into a fresh folder under $TMPDIR, else /var/tmp, removed at the end.
+// Its working copies go into a fresh folder under $TMPDIR when this run may write there, else
+// under /var/tmp; the folder is removed at the end.
 // Exit 0: every check passed. Exit 1: the lines above say which check failed on which file.
 
 const here = new URL(".", import.meta.url).pathname;
@@ -47,7 +48,18 @@ good = await step("format", "deno", ["fmt", "--check", "--config", config, ...fi
 good = await step("lint", "deno", ["lint", "--config", config, ...files]) && good;
 good = await step("types", "deno", ["check", "--config", config, ...files]) && good;
 
-const tmp = await Deno.makeTempDir({ dir: Deno.env.get("TMPDIR") ?? "/var/tmp", prefix: "ts_check_" });
+// A Mac sets TMPDIR to a folder of its own under /var/folders, which the run line above does not
+// open for writing: the folder named there is taken only when this run may write to it.
+async function workingFolder(): Promise<string> {
+  const wanted = Deno.env.get("TMPDIR");
+  if (wanted !== undefined) {
+    const write = await Deno.permissions.query({ name: "write", path: wanted });
+    if (write.state === "granted") return wanted;
+  }
+  return "/var/tmp";
+}
+
+const tmp = await Deno.makeTempDir({ dir: await workingFolder(), prefix: "ts_check_" });
 try {
   const types = await new Deno.Command("deno", {
     args: ["types"],
