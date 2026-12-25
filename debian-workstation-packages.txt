@@ -1,0 +1,33 @@
+# Debian packages for a Debian machine whose role is not "server" (a workstation): one name per line,
+# # starts a comment. debian-base-packages.txt comes first: every Debian machine gets it, and this list
+# adds what a workstation needs beyond it. run_onchange_after_debian-packages.sh.tmpl installs the missing
+# ones at the next chezmoi apply; it never upgrades or removes a package.
+#
+# The tools for pictures, scans and PDFs: an agent that is started on any workstation can read, change and
+# make them there, also when the workstation it usually works on cannot be reached.
+# reads the text out of a picture or a scan (OCR), with the data of every language
+tesseract-ocr
+tesseract-ocr-all
+# pdftotext, pdftoppm, pdffonts, pdfimages: read a PDF's text, pages, fonts and pictures
+poppler-utils
+# vips: fast picture work that needs little memory (resize, convert, crop, join, make a picture of a text)
+libvips-tools
+# sound and video: cut, convert, re-encode, read a stream's properties (ffprobe); the scripts vidaccel.sh
+# and vidcut.sh call it
+ffmpeg
+# gs: makes, repairs and shrinks PDFs, and turns a page into a picture
+ghostscript
+# HEIC and AVIF pictures (what an iPhone takes): heif-dec, heif-enc, heif-info
+libheif-examples
+# the character tables poppler needs for PDFs in Chinese, Japanese and Korean and for some older
+# encodings (Bulgarian, Greek and Thai among them); without them pdftotext loses that text
+poppler-data
+# poppler's library for vips has no line here: Debian's vips library requires it by itself
+# a picture's metadata (Exif, IPTC, XMP): read it, change it, strip it
+exiv2
+# makes the picture of a QR code from a text
+qrencode
+# ZXingReader, ZXingWriter: read and make barcodes and QR codes
+zxing-cpp-tools
+# magick: picture work that vips has no operation for
+imagemagick

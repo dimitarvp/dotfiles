@@ -1,0 +1,42 @@
+# pacman packages for an Arch-family machine whose role is not "server" (a workstation, a laptop): one name
+# per line, # starts a comment. arch-base-packages.txt comes first: every Arch-family machine gets it, and
+# this list adds what a workstation needs beyond it. run_after_arch-packages.sh.tmpl installs the missing
+# ones at every chezmoi apply and marks each one as explicitly installed, so the orphan sweep never removes
+# it; it never upgrades or removes a package.
+#
+# The tools for pictures, scans and PDFs: an agent that is started on any workstation can read, change and
+# make them there, also when the workstation it usually works on cannot be reached.
+# reads the text out of a picture or a scan (OCR), with the data for English and Bulgarian; without a
+# named language pack pacman would pick the first one of the alphabet. The packs of every other language
+# are the group tesseract-data, which a machine's setup installs: this list takes package names only
+tesseract
+tesseract-data-eng
+tesseract-data-bul
+# pdftotext, pdftoppm, pdffonts, pdfimages: read a PDF's text, pages, fonts and pictures
+poppler
+# vips: fast picture work that needs little memory (resize, convert, crop, join, make a picture of a text)
+libvips
+# sound and video: cut, convert, re-encode, read a stream's properties (ffprobe); the scripts vidaccel.sh
+# and vidcut.sh call it
+ffmpeg
+# gs: makes, repairs and shrinks PDFs, and turns a page into a picture
+ghostscript
+# HEIC and AVIF pictures (what an iPhone takes): heif-dec, heif-enc, heif-info, and the loader vips uses
+libheif
+# the character tables poppler needs for PDFs in Chinese, Japanese and Korean and for some older
+# encodings (Bulgarian, Greek and Thai among them); without them pdftotext loses that text
+poppler-data
+# the library through which vips reads the pages of a PDF; without it vips refuses a PDF
+poppler-glib
+# a picture's metadata (Exif, IPTC, XMP): read it, change it, strip it
+exiv2
+# makes the picture of a QR code from a text
+qrencode
+# ZXingReader, ZXingWriter: read and make barcodes and QR codes
+zxing-cpp
+# magick: picture work that vips has no operation for; vips also loads it as a module of its own and
+# prints a warning at every call while the module's library is missing
+imagemagick
+# the library of vips's module for pictures of microscope slides: nobody here reads such pictures, but
+# vips prints a warning at every call while the library is missing
+openslide

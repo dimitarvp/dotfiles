@@ -1,8 +1,9 @@
 {{ if eq .distro "debian" -}}
 #!/bin/bash
-# Debian packages of a Debian machine: installs each package of debian-base-packages.txt, and on a
-# server of debian-server-packages.txt as well, that is missing (the lists are written in below, so
-# a changed list runs this again). It never upgrades or removes a package, and it stops before the
+# Debian packages of a Debian machine: installs each package that is missing of
+# debian-base-packages.txt, and of debian-server-packages.txt on a server or of
+# debian-workstation-packages.txt on any other machine (the lists are written in below, so a changed
+# list runs this again). It never upgrades or removes a package, and it stops before the
 # install when apt would remove a package or move a kernel or ZFS package. Where sudo asks for a
 # password it installs nothing, says so in one line and exits 0; it runs again when a list changes.
 set -euo pipefail
@@ -13,6 +14,8 @@ done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' <<'LIST'
 {{ include "debian-base-packages.txt" }}
 {{ if eq .role "server" -}}
 {{ include "debian-server-packages.txt" }}
+{{ else -}}
+{{ include "debian-workstation-packages.txt" }}
 {{ end -}}
 LIST
 )

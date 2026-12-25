@@ -1,12 +1,13 @@
 {{ if or (eq .distro "arch") (eq .distro "manjaro") -}}
 #!/bin/bash
 # pacman packages of an Arch-family machine, at every chezmoi apply (quick and quiet when there is nothing to
-# do): installs each package of arch-base-packages.txt, and on a server of arch-server-packages.txt as well,
-# that is missing and marks each one installed as a dependency as explicitly installed, so the orphan sweep
-# keeps it. It never refreshes the package lists and never upgrades or removes a package. On a server the
-# update run refreshes the lists in its upgrade step, after this apply; so when the install would also
-# upgrade an installed package or bring a kernel or ZFS package, when pacman fails, or where sudo asks for a
-# password, it says so and exits 0, and the next apply tries again.
+# do): installs each package that is missing of arch-base-packages.txt, and of arch-server-packages.txt on a
+# server or of arch-workstation-packages.txt on any other machine, and marks each one installed as a
+# dependency as explicitly installed, so the orphan sweep keeps it. It never refreshes the package lists and
+# never upgrades or removes a package. On a server the update run refreshes the lists in its upgrade step,
+# after this apply; so when the install would also upgrade an installed package or bring a kernel or ZFS
+# package, when pacman fails, or where sudo asks for a password, it says so and exits 0, and the next apply
+# tries again.
 set -uo pipefail
 missing=()
 asdeps=()
@@ -20,6 +21,8 @@ done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' <<'LIST'
 {{ include "arch-base-packages.txt" }}
 {{ if eq .role "server" -}}
 {{ include "arch-server-packages.txt" }}
+{{ else -}}
+{{ include "arch-workstation-packages.txt" }}
 {{ end -}}
 LIST
 )

@@ -1,6 +1,7 @@
 # Debian packages for every Debian machine, whatever its role: one name per line, # starts a comment.
-# run_onchange_after_debian-packages.sh.tmpl installs the missing ones at the next chezmoi apply, and on a
-# server debian-server-packages.txt with them; it never upgrades or removes a package.
+# run_onchange_after_debian-packages.sh.tmpl installs the missing ones at the next chezmoi apply, with
+# debian-server-packages.txt on a server and debian-workstation-packages.txt on any other machine; it never
+# upgrades or removes a package.
 # GNU awk: every script of the fleet is written for it; Debian's own awk is mawk until this package is in
 gawk
 # disk reads and writes per process (the maintained C build of iotop; the command iotop points to it)

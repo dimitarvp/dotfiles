@@ -1,7 +1,8 @@
 # pacman packages for every Arch-family machine, whatever its role: one name per line, # starts a comment.
-# run_after_arch-packages.sh.tmpl installs the missing ones at every chezmoi apply, and on a server
-# arch-server-packages.txt with them, and marks each one as explicitly installed, so the orphan sweep never
-# removes it; it never upgrades or removes a package.
+# run_after_arch-packages.sh.tmpl installs the missing ones at every chezmoi apply, with
+# arch-server-packages.txt on a server and arch-workstation-packages.txt on any other machine, and marks
+# each one as explicitly installed, so the orphan sweep never removes it; it never upgrades or removes a
+# package.
 # disk reads and writes per process
 iotop
 # iostat, mpstat, pidstat, sar
