@@ -1,0 +1,12 @@
+[Unit]
+Description=Proxy in front of OpenObserve, ends after 30 idle minutes and the store with it
+# BindsTo: a store that ends takes the proxy down, so the next connection starts both again
+BindsTo=openobserve.service
+After=openobserve.service
+# stopping the socket stops the proxy and the store too
+Requires=openobserve-proxy.socket
+After=openobserve-proxy.socket
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=30min 127.0.0.1:15080

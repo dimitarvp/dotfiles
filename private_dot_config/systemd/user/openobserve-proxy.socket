@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenObserve on demand: the first connection to 127.0.0.1:5080 starts the store
+
+[Socket]
+ListenStream=127.0.0.1:5080
+# When the store cannot start, a waiting connection would trigger the start again and again until
+# systemd closes this socket for good. Instead the waiting clients are refused, the socket keeps
+# listening, and openobserve.service shows as failed.
+FlushPending=yes
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

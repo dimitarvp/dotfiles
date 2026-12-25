@@ -8,13 +8,9 @@
 	<array>
 		<string>{{ .chezmoi.homeDir }}/.local/bin/openobserve-run</string>
 	</array>
+	<!-- not at login and not kept alive: started by hand with launchctl kickstart -->
 	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<dict>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
+	<false/>
 	<key>StandardOutPath</key>
 	<string>{{ .chezmoi.homeDir }}/Library/Logs/openobserve.log</string>
 	<key>StandardErrorPath</key>

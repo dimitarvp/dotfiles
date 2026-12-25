@@ -35,6 +35,8 @@ Library
 .config/systemd/user/pueued.service
 .config/openobserve
 .config/systemd/user/openobserve.service
+.config/systemd/user/openobserve-proxy.service
+.config/systemd/user/openobserve-proxy.socket
 .local/bin/openobserve-run
 {{ end }}
 

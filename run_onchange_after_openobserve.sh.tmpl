@@ -3,11 +3,14 @@
 : # OpenObserve — workstations only, no-op on the server
 {{ else -}}
 #!/bin/bash
-# Arms the per-machine OpenObserve as a login service and waits until it
-# answers on localhost. Re-runs whenever one of its pieces changes (hashes
-# baked in below); a changed piece restarts the daemon.
+# Arms the per-machine OpenObserve; it never starts at login. Linux: systemd
+# listens on 127.0.0.1:5080, the first connection starts the store, 30 idle
+# minutes stop it. macOS: the agent is loaded and started by hand. Re-runs
+# whenever one of its pieces changes (hashes baked in below).
 # launcher: {{ include "dot_local/bin/executable_openobserve-run" | sha256sum }}
 # service:  {{ include "private_dot_config/systemd/user/openobserve.service" | sha256sum }}
+# proxy:    {{ include "private_dot_config/systemd/user/openobserve-proxy.service" | sha256sum }}
+# socket:   {{ include "private_dot_config/systemd/user/openobserve-proxy.socket" | sha256sum }}
 # agent:    {{ include "private_Library/LaunchAgents/local.openobserve.plist.tmpl" | sha256sum }}
 # env:      {{ include "private_dot_config/openobserve/encrypted_private_env.age" | sha256sum }}
 set -euo pipefail
@@ -22,18 +25,22 @@ if launchctl print "$domain/local.openobserve" >/dev/null 2>&1; then
 	done
 fi
 launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/local.openobserve.plist"
+echo "openobserve: loaded, not running"
+echo "  start: launchctl kickstart $domain/local.openobserve"
+echo "  stop:  launchctl kill TERM $domain/local.openobserve"
 {{ else -}}
 systemctl --user daemon-reload
-systemctl --user enable openobserve.service
-systemctl --user restart openobserve.service
-{{ end -}}
-for _ in $(seq 1 60); do
-	curl -fsS http://127.0.0.1:5080/healthz >/dev/null 2>&1 && break
-	sleep 0.5
-done
-curl -fsS http://127.0.0.1:5080/healthz >/dev/null 2>&1 || {
-	echo "openobserve: no answer on 127.0.0.1:5080 within 30 s" >&2
+# removes the store's own login start where a machine still has it
+systemctl --user --quiet disable openobserve.service
+# a running store may hold port 5080 itself or run from old pieces
+systemctl --user stop openobserve-proxy.socket openobserve-proxy.service openobserve.service
+systemctl --user enable --now openobserve-proxy.socket
+# the proof: one request starts the store and waits for its answer, a little
+# longer than the 90 s systemd gives the start
+curl -fsS --max-time 100 -o /dev/null http://127.0.0.1:5080/healthz || {
+	echo "openobserve: no answer through 127.0.0.1:5080; see journalctl --user -u openobserve.service" >&2
 	exit 1
 }
-echo "openobserve: up on http://127.0.0.1:5080"
+echo "openobserve: answers on http://127.0.0.1:5080, stops after 30 idle minutes"
+{{ end -}}
 {{ end -}}

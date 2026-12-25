@@ -1,10 +1,14 @@
 [Unit]
-Description=OpenObserve, the per-machine trace store for otel-cli spans (127.0.0.1:5080)
+Description=OpenObserve, the per-machine trace store for otel-cli spans (behind 127.0.0.1:5080)
+# Started and stopped by openobserve-proxy.service, never at login: it stops as soon as no
+# running unit needs it.
+StopWhenUnneeded=yes
 
 [Service]
-ExecStart=%h/.local/bin/openobserve-run
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
+# the port of the store itself; 5080 belongs to openobserve-proxy.socket
+ExecStart=%h/.local/bin/openobserve-run 15080
+# The store does not tell systemd when it is ready, so the start counts as done only when it
+# answers here; the proxy, and with it every waiting client, is held until then. A store that
+# has ended fails the start at once.
+ExecStartPost=/bin/sh -c 'until curl -fs -o /dev/null --max-time 2 http://127.0.0.1:15080/healthz; do kill -0 $MAINPID || exit 1; sleep 0.2; done'
+# No Restart=: the next connection starts it again.

@@ -2,8 +2,11 @@
 # Runs the per-machine OpenObserve in the foreground for systemd (Linux) and
 # launchd (macOS): localhost only, data under XDG, the root login from the
 # encrypted env file. Base-system tools only: the service environment carries
-# no user tool lanes.
+# no user tool lanes. The first argument is the HTTP port the store listens on:
+# systemd passes the one behind its proxy, macOS has no proxy and takes 5080,
+# the port every client uses on both.
 set -eu
+http_port="${1:-5080}"
 bin="$HOME/.local/share/mise/installs/http-openobserve/latest/openobserve"
 env_file="$HOME/.config/openobserve/env"
 data_dir="$HOME/.local/share/openobserve/data"
@@ -22,7 +25,7 @@ set -a
 set +a
 unset OTEL_EXPORTER_OTLP_TRACES_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS
 export ZO_DATA_DIR="$data_dir/"
-export ZO_HTTP_ADDR=127.0.0.1 ZO_HTTP_PORT=5080
+export ZO_HTTP_ADDR=127.0.0.1 ZO_HTTP_PORT="$http_port"
 export ZO_GRPC_ADDR=127.0.0.1 ZO_GRPC_PORT=5081
 export ZO_WEB_URL=http://127.0.0.1:5080
 export ZO_TELEMETRY=false ZO_MMDB_DISABLE_DOWNLOAD=true
