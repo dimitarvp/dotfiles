@@ -72,6 +72,9 @@ scripts/office_convert
 {{ if eq .role "server" }}
 .config/systemd/user/claude-usage-refresh.service
 .config/systemd/user/claude-usage-refresh.timer
+.config/systemd/user/devtool-clone.service
+.config/systemd/user/devtool-follow.service
+.config/systemd/user/devtool-follow.timer
 scripts/roffice
 scripts/research_browser_screen
 scripts/research_browser_paste
