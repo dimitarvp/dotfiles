@@ -47,7 +47,12 @@ ensure_group() {
 }
 ensure_group heavy {{ index . "heavy_parallel" | default 1 }}
 ensure_group light 3
-# precommit: the pre-commit check chains of a repository, two side by side
-ensure_group precommit 2
+# medium: a repository's pre-commit check chain and runs of that weight, two side by side
+ensure_group medium 2
+# precommit was this group's name before; pueue removes a group only when it holds no task
+if pueue group --json | jq -e 'has("precommit")' >/dev/null &&
+	[ "$(pueue status --json --group precommit | jq '.tasks | length')" = 0 ]; then
+	pueue group remove precommit >/dev/null
+fi
 echo "pueued: groups $(pueue group --json | jq -c 'map_values(.parallel_tasks)')"
 {{ end -}}
