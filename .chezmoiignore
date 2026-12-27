@@ -76,6 +76,7 @@ scripts/office_convert
 .config/systemd/user/devtool-follow.service
 .config/systemd/user/devtool-follow.timer
 scripts/roffice
+scripts/hub_look.ts
 scripts/research_browser_screen
 scripts/research_browser_paste
 {{ end }}
