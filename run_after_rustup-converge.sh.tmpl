@@ -17,7 +17,9 @@ command -v rustup >/dev/null 2>&1 || {
 	exit 1
 }
 
-components=(rust-src clippy rustfmt)
+# llvm-tools: the compiler's own coverage programs, which cargo-llvm-cov drives to say which
+# lines of a crate its tests reach (the work lane's check on new Rust code).
+components=(rust-src clippy rustfmt llvm-tools)
 targets=(wasm32-unknown-unknown wasm32-wasip1 wasm32-wasip2)
 {{- if eq .chezmoi.os "linux" }}
 # The Mac's standard library, for `cargo check --target x86_64-apple-darwin`: our own Rust tools
