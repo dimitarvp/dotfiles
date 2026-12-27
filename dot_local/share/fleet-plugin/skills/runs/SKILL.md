@@ -46,9 +46,10 @@ whole output. A shell whose `PUEUE_WORKER_ID` is set runs inside a pueue task.
 
 ## Retention
 
-The ledger is kept for good: on the hub and in each machine's `records.jsonl`. Raw logs
-stay on the machine until the task's owner removes the task (`pueue remove`); after that,
-only the record and its tail remain.
+The ledger is kept for good: on the hub and in each machine's `records.jsonl`. A finished
+task stays in pueue's own list, with its raw log, for an hour after its end; then the
+callback takes it off by itself, and only the record and its tail remain. So `pueue status`
+stays small: read an older run from the ledger, never from pueue.
 
 ## Waiting records
 
