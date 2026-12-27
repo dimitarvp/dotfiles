@@ -40,3 +40,6 @@ imagemagick
 # the library of vips's module for pictures of microscope slides: nobody here reads such pictures, but
 # vips prints a warning at every call while the library is missing
 openslide
+# wl-copy, wl-paste: fill and read the desktop's clipboard from a script, on Wayland; the scripts
+# research_browser_screen and research_browser_paste call them
+wl-clipboard

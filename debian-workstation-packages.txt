@@ -31,3 +31,6 @@ qrencode
 zxing-cpp-tools
 # magick: picture work that vips has no operation for
 imagemagick
+# wl-copy, wl-paste: fill and read the desktop's clipboard from a script, on Wayland; the scripts
+# research_browser_screen and research_browser_paste call them
+wl-clipboard
