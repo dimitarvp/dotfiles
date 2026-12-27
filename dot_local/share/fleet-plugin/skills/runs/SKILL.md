@@ -48,8 +48,11 @@ whole output. A shell whose `PUEUE_WORKER_ID` is set runs inside a pueue task.
 
 The ledger is kept for good: on the hub and in each machine's `records.jsonl`. A finished
 task stays in pueue's own list, with its raw log, for an hour after its end; then the
-callback takes it off by itself, and only the record and its tail remain. So `pueue status`
-stays small: read an older run from the ledger, never from pueue.
+callback takes it off by itself, and only the record and its tail remain. Nobody needs to
+look at the queue before a run: add the command to its group and wait for your own task
+(`pueue add --group G`, `pueue wait ID`); the group's limit does the rest. An older run is
+read from the ledger. A script that needs one fact of the queue asks for exactly that
+(`--json` through `jq`) and prints only that.
 
 ## Waiting records
 
