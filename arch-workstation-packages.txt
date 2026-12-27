@@ -43,3 +43,7 @@ openslide
 # wl-copy, wl-paste: fill and read the desktop's clipboard from a script, on Wayland; the scripts
 # research_browser_screen and research_browser_paste call them
 wl-clipboard
+# rsync: puts a file in place by a rename, and only when its content differs; the job that keeps the
+# team's developer tool current (devtool-follow) installs the program with it, so that a build
+# without a change leaves the installed file as it is
+rsync
