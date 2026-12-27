@@ -1,0 +1,30 @@
+{{ if eq .role "server" -}}
+#!/bin/bash
+: # the developer tool's follower: workstations only, no-op on a server
+{{ else -}}
+#!/bin/bash
+# Arms the job that keeps the team's developer tool at its newest commit: on the Mac the
+# launchd job, on Linux the user timer. Their files say what the job does. Re-runs whenever
+# one of them changes (hashes baked in below).
+{{ if eq .chezmoi.os "darwin" -}}
+# agent: {{ include "private_Library/LaunchAgents/encrypted_local.devtool-follow.plist.age" | sha256sum }}
+set -euo pipefail
+domain="gui/$(id -u)"
+if launchctl print "$domain/local.devtool-follow" >/dev/null 2>&1; then
+	launchctl bootout "$domain/local.devtool-follow"
+	# bootout tears the service down asynchronously; a bootstrap before it is gone fails with I/O error
+	for _ in $(seq 1 40); do
+		launchctl print "$domain/local.devtool-follow" >/dev/null 2>&1 || break
+		sleep 0.25
+	done
+fi
+launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/local.devtool-follow.plist"
+{{ else -}}
+# clone:  {{ include "private_dot_config/systemd/user/encrypted_devtool-clone.service.age" | sha256sum }}
+# follow: {{ include "private_dot_config/systemd/user/encrypted_devtool-follow.service.age" | sha256sum }}
+# timer:  {{ include "private_dot_config/systemd/user/encrypted_devtool-follow.timer.age" | sha256sum }}
+set -euo pipefail
+systemctl --user daemon-reload
+systemctl --user enable --now devtool-follow.timer
+{{ end -}}
+{{ end -}}

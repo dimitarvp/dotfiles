@@ -32,6 +32,10 @@ path=(
   # and where the system PATH has them already (macOS) the earlier entry stays
   /usr/sbin(N/)
   /sbin(N/)
+  # the Mac's Docker: OrbStack keeps its links (docker, docker-compose, kubectl) here and
+  # names the folder only in a login shell's file, so a command run over ssh did not find
+  # docker. Last, so that it shadows nothing; absent on every other machine
+  $HOME/.orbstack/bin(N/)
 )
 export PATH # a zsh started without PATH in its environment would keep the list private
 
