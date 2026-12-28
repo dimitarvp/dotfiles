@@ -201,9 +201,10 @@ btop = "latest"
 # sysup: steps of the update run on the Arch machines. It moves the dated package snapshot
 # (a week behind Arch, held while an Arch news item is unread), updates the Flatpak programs,
 # updates single packages that come from a repository pacman does not list and programs built
-# from an AUR recipe, and builds a Flatpak program that was made here from its maker's .deb
-# again when the maker publishes a newer one.
-"cargo:https://github.com/dimitarvp/sysup" = "tag:v0.5.0"
+# from an AUR recipe, builds a Flatpak program that was made here from its maker's .deb
+# again when the maker publishes a newer one, and at the run's end starts again the systemd
+# units that the run's own package upgrade knocked over and shows every failed unit.
+"cargo:https://github.com/dimitarvp/sysup" = "tag:v0.6.0"
 {{-   if .has_gui }}
 # Alacritty: a terminal beside Ghostty. Its maker publishes no Linux program file; crates.io
 # gets each release minutes before the maker's own release page, and Arch's package reaches a
