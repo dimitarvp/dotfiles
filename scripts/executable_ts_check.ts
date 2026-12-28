@@ -9,7 +9,7 @@
 // Deno's library imports (`jsr:…`), so every use of a library would be reported.
 //
 // Usage: deno run -q --no-prompt --allow-run=deno,oxlint --allow-read
-//          --allow-env=PATH,HOME,TMPDIR --allow-write=/var/tmp,/dupka ts_check.ts FILE…
+//          --allow-env=PATH,HOME,TMPDIR --allow-write=/var/tmp ts_check.ts FILE…
 // Its working copies go into a fresh folder under $TMPDIR when this run may write there, else
 // under /var/tmp; the folder is removed at the end.
 // Exit 0: every check passed. Exit 1: the lines above say which check failed on which file.
