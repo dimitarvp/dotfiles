@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # office_convert build | status | convert [FORMAT [INFILTER]] | files [--to FORMAT] [--in FILTER] [--out DIR]
 # FILE... — LibreOffice on the server. Every call runs a fresh container of the image office-convert:local, built from
 # ~/.config/office-convert by `build`: no network, not root, a read-only root file system with the work folder

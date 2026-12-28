@@ -1,5 +1,5 @@
 {{ if eq .chezmoi.os "darwin" -}}
-#!/bin/bash
+#!/usr/bin/env bash
 # macOS interface defaults that remove the animations Reduce Motion leaves alone (window zoom and
 # resize, Dock auto-hide delay and launch bounce); re-applied whenever this file changes.
 set -euo pipefail
@@ -11,6 +11,6 @@ defaults write com.apple.dock launchanim -bool false
 killall Dock
 echo "macos-defaults: window animations off, Dock delays zero"
 {{ else -}}
-#!/bin/bash
+#!/usr/bin/env bash
 : # macOS-only interface defaults — no-op on this machine
 {{ end -}}

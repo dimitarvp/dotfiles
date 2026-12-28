@@ -1,8 +1,8 @@
 {{ if eq .role "server" -}}
-#!/bin/bash
+#!/usr/bin/env bash
 : # pueue daemon — workstations only, no-op on the server
 {{ else -}}
-#!/bin/bash
+#!/usr/bin/env bash
 # Arms the pueue daemon as a login service and creates its groups in the
 # daemon's state. Re-runs whenever one of its pieces changes (hashes baked in
 # below); a changed piece restarts the daemon.

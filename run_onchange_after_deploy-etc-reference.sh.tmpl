@@ -1,5 +1,5 @@
 {{ if and (hasKey . "etc_reference") .etc_reference -}}
-#!/bin/bash
+#!/usr/bin/env bash
 # Deploys the server's /etc pieces from the decrypted reference tree that
 # chezmoi writes to ~/.local/share/etc-reference. Re-runs whenever the
 # encrypted sources change (their hashes are baked in below).
@@ -54,6 +54,6 @@ if systemctl cat atop.service >/dev/null 2>&1; then
 fi
 echo "server /etc pieces deployed; capture timer: $(systemctl is-active config_capture.timer); trim timer: $(systemctl is-active fstrim.timer); huge pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled); network files staged (no NM reload)"
 {{ else -}}
-#!/bin/bash
+#!/usr/bin/env bash
 : # deployer for the server reference tree — no-op on this machine
 {{ end -}}

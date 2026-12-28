@@ -1,8 +1,8 @@
 {{ if eq .role "server" -}}
-#!/bin/bash
+#!/usr/bin/env bash
 : # the developer tool's follower: workstations only, no-op on a server
 {{ else -}}
-#!/bin/bash
+#!/usr/bin/env bash
 # Arms the job that keeps the team's developer tool at its newest commit: on the Mac the
 # launchd job, on Linux the user timer. Their files say what the job does. Re-runs whenever
 # one of them changes (hashes baked in below).

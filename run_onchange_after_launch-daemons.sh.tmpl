@@ -1,9 +1,10 @@
 {{ if eq .chezmoi.os "darwin" -}}
-#!/bin/bash
+#!/usr/bin/env bash
 # Installs the root launch daemons kept in ~/.local/share/launchd-reference: the kernel's
 # low-priority I/O throttle off at boot (Time Machine and other background I/O at full speed)
 # and the data volume remounted noatime (reads do not rewrite access times). Retires the two
 # 2020 login agents whose programs no longer exist. Re-runs whenever a daemon's plist changes.
+# It also sets the PATH that launchd gives the jobs of the user's domain (the last step).
 # throttle: {{ include "dot_local/share/launchd-reference/com.dimi.disable_disk_throttling.plist" | sha256sum }}
 # noatime:  {{ include "dot_local/share/launchd-reference/com.dimi.remount_noatime.plist" | sha256sum }}
 set -euo pipefail
@@ -40,8 +41,13 @@ mount | grep -q ' on /System/Volumes/Data (.*noatime' || {
 	echo "launch-daemons: the data volume is not mounted noatime" >&2
 	exit 1
 }
-echo "launch-daemons: throttle off, data volume noatime"
+# launchd starts the jobs of the user's domain with PATH=/usr/bin:/bin:/usr/sbin:/sbin, where
+# `env bash` finds Apple's bash 3.2. The fleet's bash 5 is ~/.local/bin/bash: that folder comes
+# first for launchd's jobs too, as ~/.zshenv puts it first for every shell. launchd reads the
+# setting at the machine's next restart; a job with a PATH of its own keeps its own.
+sudo -n launchctl config user path "$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+echo "launch-daemons: throttle off, data volume noatime, launchd's PATH for user jobs set (it holds from the next restart)"
 {{ else -}}
-#!/bin/bash
+#!/usr/bin/env bash
 : # macOS-only launch daemons — no-op on this machine
 {{ end -}}

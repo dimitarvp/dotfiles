@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Reads ffprobe JSON from stdin and outputs the -pix_fmt flag.
 
 # Check if stdin is empty

@@ -1,5 +1,5 @@
 {{ if or (eq .distro "arch") (eq .distro "manjaro") -}}
-#!/bin/bash
+#!/usr/bin/env bash
 # pacman packages of an Arch-family machine, at every chezmoi apply (quick and quiet when there is nothing to
 # do): installs each package that is missing of arch-base-packages.txt, and of arch-server-packages.txt on a
 # server or of arch-workstation-packages.txt on any other machine, and marks each one installed as a

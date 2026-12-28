@@ -59,6 +59,11 @@ workbench. Everything committed here is world-readable, forever, git history inc
 - A modern tool that does a job better replaces the legacy one for that job, on every machine
   at once. The entry in the list carries a comment that says what the tool is for and why it
   is there: the lists are the record of these choices.
+- A bash script's first line is `#!/usr/bin/env bash`, never `#!/bin/bash`: on the Mac that
+  file is Apple's bash 3.2, and nothing here is written for it or runs on it. `env bash` finds
+  bash 5 on every machine: the system's own on Linux, `~/.local/bin/bash` on the Mac, first on
+  PATH in every shell (`~/.zshenv`) and for launchd's jobs
+  (`run_onchange_after_launch-daemons.sh.tmpl`).
 - A branch on the operating system stays where the difference is not a tool's variant: a
   path, the Mac's Keychain, the sandbox program.
 - Compatibility with an older version is kept only for a mission-critical service that must

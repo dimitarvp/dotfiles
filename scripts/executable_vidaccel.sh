@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # A script to speed up a middle section of a video by re-encoding it
 # in a way that is compatible for a final, fast stream copy concatenation.

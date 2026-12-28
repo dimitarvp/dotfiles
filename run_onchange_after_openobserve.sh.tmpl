@@ -1,8 +1,8 @@
 {{ if eq .role "server" -}}
-#!/bin/bash
+#!/usr/bin/env bash
 : # OpenObserve — workstations only, no-op on the server
 {{ else -}}
-#!/bin/bash
+#!/usr/bin/env bash
 # Arms the per-machine OpenObserve; it never starts at login. Linux: systemd
 # listens on 127.0.0.1:5080, the first connection starts the store, 30 idle
 # minutes stop it. macOS: the agent is loaded and started by hand. Re-runs

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Reads ffprobe JSON from stdin and outputs the appropriate -c:v encoder flag.
 # Assumes the first video stream (v:0) is the target.
 

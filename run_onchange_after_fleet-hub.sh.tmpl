@@ -1,5 +1,5 @@
 {{ if index . "fleet_hub" -}}
-#!/bin/bash
+#!/usr/bin/env bash
 # Arms the fleet chat hub on the server: the NATS user service and the 15-minute
 # archive timer. Re-runs whenever one of its pieces changes (hashes baked in below).
 # The user manager needs lingering (a chezmoi apply over ssh has no login session,
@@ -44,6 +44,6 @@ systemctl --user restart fleet-nats.service
 systemctl --user start fleet-archive.timer
 echo "fleet hub: nats $(systemctl --user is-active fleet-nats.service), archive timer $(systemctl --user is-active fleet-archive.timer)"
 {{ else -}}
-#!/bin/bash
+#!/usr/bin/env bash
 : # fleet chat hub: no-op on this machine, it runs where fleet_hub is set
 {{ end -}}

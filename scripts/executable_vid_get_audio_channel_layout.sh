@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Reads ffprobe JSON from stdin and outputs the -channel_layout flag.
 
 # Check if stdin is empty

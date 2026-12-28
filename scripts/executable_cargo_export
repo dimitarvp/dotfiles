@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
 # cargo_export - Export cargo-installed crates and sync to chezmoi repo
 #

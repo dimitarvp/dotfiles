@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
 # gup_export - Export gup tools and sync to chezmoi repo
 #

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # A script to cut out a middle section of a video without re-encoding.
 # It dynamically handles the file extension and intelligently handles

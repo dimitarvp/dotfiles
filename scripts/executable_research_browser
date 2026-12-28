@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # research_browser up|down|status|fetch URL NAME|shot NAME [--open-details] [FILE] [WIDTHS] [SCHEMES] [TILE]|clean — the research
 # browser on the server.
 # A headful Chromium in a container (compose file in ~/.config/research-browser), brought up for a

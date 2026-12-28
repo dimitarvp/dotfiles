@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # --- Argument Validation ---
 if [ "$#" -ne 1 ]; then
