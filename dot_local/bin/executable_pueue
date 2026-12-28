@@ -18,7 +18,7 @@ dir=${PUEUE_LEDGER_DIR:-$HOME/.local/state/pueue_ledger}
 send_waiting() { # in the background, quietly; not from the daemon's own callback (it has no hub access)
 	[ -n "${PUEUE_LEDGER_CALLBACK:-}" ] && return 0
 	[ -s "$dir/unsent.jsonl" ] || return 0
-	(pueue_ledger_record --flush >/dev/null 2>&1 &)
+	("$HOME/scripts/pueue_ledger_record" --flush >/dev/null 2>&1 &)
 }
 
 if [ "${1:-}" = add ]; then
@@ -46,7 +46,7 @@ if [ "${1:-}" = add ]; then
 			done
 			echo "record written $(date +%T)"
 			sleep 1
-			pueue_ledger_record --flush
+			"$HOME/scripts/pueue_ledger_record" --flush
 			echo "flush exit $? $(date +%T)"
 		' "$real" "$id" "$dir" "${PUEUE_WRAPPER_LOG:-}" >/dev/null 2>&1 &
 		disown
