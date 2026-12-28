@@ -1,0 +1,25 @@
+{{ if ne .role "server" -}}
+#!/usr/bin/env bash
+# Makes the folders of the owner's Claude accounts on a workstation and adds what an existing
+# one lacks (`claude-account folders NAME…`: an account's own .claude.json, and a symlink for
+# each entry of ~/.claude that all accounts share; an entry that stands is never replaced).
+# At every apply, because Claude Code grows new shared entries with its updates. The names are
+# private: they come from an encrypted file. A sign-in stays the owner's own step, once per
+# account and machine: `claude-account NAME claude auth login`.
+set -euo pipefail
+export PATH="$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$PATH"
+if ! command -v claude-account >/dev/null || ! claude-account --help 2>&1 | grep -q -w folders; then
+	echo "claude-accounts: the program with its folders command is not installed yet (mise install brings it); nothing made"
+	exit 0
+fi
+if [ ! -f "$HOME/.claude.json" ]; then
+	echo "claude-accounts: Claude Code has never run here (no ~/.claude.json); nothing made"
+	exit 0
+fi
+said=$(claude-account folders {{ include ".workstation-files/claude_account_names.age" | decrypt | trim }})
+if grep -q -x 'nothing to do' <<<"$said"; then
+	echo "claude-accounts: every account folder is whole"
+else
+	printf '%s\n' "$said"
+fi
+{{ end -}}

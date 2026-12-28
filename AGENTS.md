@@ -32,6 +32,9 @@ workbench. Everything committed here is world-readable, forever, git history inc
   Change a payload here, never on the server (its update run applies with `--force`):
   `chezmoi decrypt` it to a file outside this repository, edit that file, `chezmoi encrypt
   --output .server-files/<payload>` it back, delete the plaintext.
+- `.workstation-files/` holds encrypted values that a template of the workstations reads at
+  apply time, the same way (`include` and `decrypt`): the names of the Claude accounts for
+  `run_after_claude-accounts.sh.tmpl`.
 - `.hub-files/` holds encrypted secrets that no machine deploys. A job that needs one reads
   it through a pipe (`chezmoi decrypt .hub-files/<file>`), never into a file.
 - Edit source files here, never the rendered copies in `$HOME`. Apply with `chezmoi apply …`.

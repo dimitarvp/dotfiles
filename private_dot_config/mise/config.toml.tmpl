@@ -204,12 +204,6 @@ btop = "latest"
 # from an AUR recipe, and builds a Flatpak program that was made here from its maker's .deb
 # again when the maker publishes a newer one.
 "cargo:https://github.com/dimitarvp/sysup" = "tag:v0.5.0"
-# ai-usagebar: the usage reader that the Claude usage item on the KDE panel and
-# claude-account's limits table both call.
-"cargo:https://github.com/akitaonrails/ai-usagebar" = "tag:v1.57.2"
-# claude-account: runs a command (Claude Code) under one of several Claude accounts, each
-# kept in a folder of its own. A private repository: cargo fetches it through git.
-"cargo:https://github.com/dimitarvp/claude-account" = "tag:v0.3.0"
 {{-   if .has_gui }}
 # Alacritty: a terminal beside Ghostty. Its maker publishes no Linux program file; crates.io
 # gets each release minutes before the maker's own release page, and Arch's package reaches a
@@ -218,6 +212,14 @@ btop = "latest"
 "cargo:alacritty" = "latest"
 {{-   end }}
 {{- end }}
+# ai-usagebar: the usage reader that the Claude usage item on the KDE panel and
+# claude-account's limits table both call.
+"cargo:https://github.com/akitaonrails/ai-usagebar" = "tag:v1.57.2"
+# claude-account: runs a command (Claude Code) under one of several Claude accounts, each
+# kept in a folder of its own. On every workstation: the owner works under each account from
+# any of them. Its `folders` command makes those folders (run_after_claude-accounts.sh.tmpl).
+# A private repository: cargo fetches it through git.
+"cargo:https://github.com/dimitarvp/claude-account" = "tag:v0.4.0"
 {{- if eq .chezmoi.os "darwin" }}
 # brew exodus (Intel = Homebrew tier 3, every bump compiles): Go/Rust CLIs come
 # from release binaries (aqua/ubi), Python CLIs from uv-managed venvs (pipx
