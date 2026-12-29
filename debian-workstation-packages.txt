@@ -38,3 +38,6 @@ wl-clipboard
 # team's developer tool current (devtool-follow) installs the program with it, so that a build
 # without a change leaves the installed file as it is
 rsync
+# mount.nfs4: the client for the home server's read-only NFS shares (the same folders that it shares
+# over Samba); without it a Linux workstation cannot mount them
+nfs-common
