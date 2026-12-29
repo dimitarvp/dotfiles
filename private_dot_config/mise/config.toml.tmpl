@@ -221,6 +221,11 @@ btop = "latest"
 # any of them. Its `folders` command makes those folders (run_after_claude-accounts.sh.tmpl).
 # A private repository: cargo fetches it through git.
 "cargo:https://github.com/dimitarvp/claude-account" = "tag:v0.4.0"
+# edit-guard: Claude Code calls it before every edit of a file. It refuses an edit of a
+# deployed copy that chezmoi manages and names the source to edit instead: such an edit is
+# lost at the next apply. On every workstation, because agents edit files on each of them.
+# A private repository: cargo fetches it through git.
+"cargo:https://github.com/dimitarvp/edit-guard" = "tag:v0.1.0"
 {{- if eq .chezmoi.os "darwin" }}
 # brew exodus (Intel = Homebrew tier 3, every bump compiles): Go/Rust CLIs come
 # from release binaries (aqua/ubi), Python CLIs from uv-managed venvs (pipx
