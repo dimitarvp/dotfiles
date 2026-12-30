@@ -49,6 +49,6 @@ wl-clipboard
 rsync
 # mpv: the player for a film or a clip opened from the file manager
 mpv
-# cifs-utils: mounts the Samba shares of the home network as folders, so that every program
-# opens their files by a plain path
-cifs-utils
+# gvfs-smb: the support for Samba shares (smb:// addresses) of a GTK file manager such as Thunar;
+# the shares are opened by the user's own session, never as mounts of the system
+gvfs-smb
