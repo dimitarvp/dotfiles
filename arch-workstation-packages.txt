@@ -47,3 +47,8 @@ wl-clipboard
 # team's developer tool current (devtool-follow) installs the program with it, so that a build
 # without a change leaves the installed file as it is
 rsync
+# mpv: the player for a film or a clip opened from the file manager
+mpv
+# cifs-utils: mounts the Samba shares of the home network as folders, so that every program
+# opens their files by a plain path
+cifs-utils
